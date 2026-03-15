@@ -9,9 +9,14 @@ const router = createRouter({
       component: () => import('@/pages/HomePage.vue'),
     },
     {
-      path: '/copyinjection',
-      name: 'copyinjection',
-      component: () => import('@/pages/CopyInjectionPage.vue'),
+      path: '/chat',
+      name: 'chat',
+      component: () => import('@/pages/ChatPage.vue'),
+    },
+    {
+      path: '/chat/:subjectSlug',
+      name: 'chat-subject',
+      component: () => import('@/pages/ChatPage.vue'),
     },
   ],
 })

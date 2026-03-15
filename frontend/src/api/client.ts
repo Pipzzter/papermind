@@ -63,23 +63,22 @@ class ApiClient {
   }
 
   /**
-   * POST request that returns raw HTML response
+   * POST request with FormData (for file uploads)
    */
-  async postHtml(path: string, body?: unknown): Promise<string> {
+  async postForm<T>(path: string, formData: FormData): Promise<T> {
     const url = `${this.baseUrl}${path}`
 
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
+      body: formData,
     })
 
     if (!response.ok) {
-      const text = await response.text()
-      throw new Error(text || `HTTP ${response.status}`)
+      const error = await response.json().catch(() => ({ detail: 'Upload failed' }))
+      throw new Error(error.detail || `HTTP ${response.status}`)
     }
 
-    return response.text()
+    return response.json()
   }
 }
 

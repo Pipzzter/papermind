@@ -64,6 +64,14 @@ class Settings:
     # AI/LLM Settings
     gemini_api_key: str = field(default_factory=lambda: _env_required("GEMINI_API_KEY"))
 
+    # Embedding model settings (local sentence-transformers)
+    embedding_model: str = field(
+        default_factory=lambda: _env_optional("EMBEDDING_MODEL") or "BAAI/bge-m3"
+    )
+    embedding_dimension: int = field(
+        default_factory=lambda: int(_env_optional("EMBEDDING_DIMENSION") or "1024")
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:

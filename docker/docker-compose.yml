@@ -1,10 +1,12 @@
+name: papermind
+
 services:
-  backend:
+  papermind-backend:
     build:
       context: ..
       dockerfile: docker/backend/Dockerfile
       target: ${APP_ENV:-development}
-    container_name: med-agents-backend
+    container_name: papermind-backend
     env_file:
       - ../backend/.env
     environment:
@@ -12,30 +14,30 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      db:
+      papermind-db:
         condition: service_healthy
     volumes:
       - ../backend:/app
 
-  frontend:
+  papermind-frontend:
     build:
       context: ..
       dockerfile: docker/frontend/Dockerfile
       target: ${APP_ENV:-development}
-    container_name: med-agents-frontend
+    container_name: papermind-frontend
     ports:
       - "5173:5173"
     volumes:
       - ../frontend:/app
       - /app/node_modules
     depends_on:
-      - backend
+      - papermind-backend
     env_file:
       - ../frontend/.env
 
-  db:
-    image: postgres:latest
-    container_name: med-agents-db
+  papermind-db:
+    image: ankane/pgvector:latest
+    container_name: papermind-db
     restart: unless-stopped
     env_file:
       - ../backend/.env

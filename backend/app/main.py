@@ -11,9 +11,9 @@ from fastapi.staticfiles import StaticFiles
 settings = get_settings()
 setup_logging(getattr(logging, settings.log_level.upper(), logging.INFO))
 
-# Ensure generated images directory exists
-GENERATED_DIR = Path(__file__).parent / "static" / "generated"
-GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+# Ensure upload directory exists
+UPLOAD_DIR = Path(__file__).parent / "static" / "uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def create_app() -> FastAPI:
@@ -25,11 +25,11 @@ def create_app() -> FastAPI:
     register_middlewares(app_instance)
     app_instance.include_router(api_router, prefix=settings.api_v1_prefix)
 
-    # Serve generated images at /static/generated/<filename>
+    # Serve uploaded PDFs
     app_instance.mount(
-        "/static/generated",
-        StaticFiles(directory=str(GENERATED_DIR)),
-        name="generated",
+        "/static/uploads",
+        StaticFiles(directory=str(UPLOAD_DIR)),
+        name="uploads",
     )
 
     return app_instance

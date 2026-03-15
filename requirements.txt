@@ -28,6 +28,6 @@ pytest-asyncio
 tenacity
 pydantic-settings
 google-genai
-beautifulsoup4
-lxml
-
+pgvector
+PyMuPDF
+sentence-transformers

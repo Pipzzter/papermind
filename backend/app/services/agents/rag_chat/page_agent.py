@@ -5,12 +5,17 @@ Handles "Ask about this page" mode:
 - Sends the current page as an image to Gemini
 - Includes text chunks from page N-1 and N+1 as surrounding context
 - Answers the user's question about the specific page
+
+Exposes a one-shot ``chat_about_page`` and a streaming ``chat_about_page_stream``
+async generator using the same protocol events as the RAG agent.
 """
 
 import asyncio
 import logging
-from typing import Optional
+from dataclasses import dataclass
+from typing import AsyncIterator, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +47,17 @@ Rules:
 - If you reference content from neighboring pages, mention it"""
 
 
+@dataclass
+class _PreparedPageTurn:
+    """State computed before the LLM call for a page-chat turn."""
+
+    conversation: Conversation
+    image_part: object
+    text_part: object
+    source_ref: SourceReference
+    first_user_message: str
+
+
 class PageChatAgent:
     """Handles page-specific questions using vision + neighbor context."""
 
@@ -54,45 +70,128 @@ class PageChatAgent:
         session: AsyncSession,
         request: PageChatRequest,
         user_id: Optional[int] = None,
+        document: Optional[Document] = None,
     ) -> ChatResponse:
         """
         Answer a question about a specific PDF page.
 
         Sends: page image + chunks from page N-1 and N+1 + question to Gemini.
+
+        ``document`` may be passed in by the router (which already loaded and
+        access-checked it) to avoid a redundant second load.
         """
-        # 1. Get document info
-        doc_result = await session.execute(
-            select(Document).where(Document.id == request.document_id)
-        )
-        document = doc_result.scalar_one_or_none()
-        if not document:
-            raise ValueError(f"Document {request.document_id} not found")
+        prepared = await self._prepare_turn(session, request, user_id, document)
 
-        # 2. Render the current page as image
-        page_image = self.renderer.render_page_to_bytes(
-            document.file_path, request.page_number
+        config = self._page_config()
+        response = await asyncio.to_thread(
+            self.llm.client.models.generate_content,
+            model=self.llm.model,
+            contents=[prepared.image_part, prepared.text_part],
+            config=config,
+        )
+        answer = response.text or "I couldn't generate an answer for this page."
+
+        await self._persist_assistant_message(
+            session, prepared, content=answer
         )
 
-        # 3. Get chunks from neighboring pages (N-1 and N+1)
+        return ChatResponse(
+            message=answer,
+            sources=[prepared.source_ref],
+            conversation_id=prepared.conversation.id,
+        )
+
+    async def chat_about_page_stream(
+        self,
+        session: AsyncSession,
+        request: PageChatRequest,
+        user_id: Optional[int] = None,
+        document: Optional[Document] = None,
+    ) -> AsyncIterator[dict]:
+        """Streaming variant of :meth:`chat_about_page` (same SSE protocol)."""
+        prepared = await self._prepare_turn(session, request, user_id, document)
+
+        yield {"event": "meta", "conversation_id": prepared.conversation.id}
+
+        config = self._page_config()
+        chunks: list[str] = []
+        async for delta in self.llm.generate_content_stream(
+            contents=[prepared.image_part, prepared.text_part], config=config
+        ):
+            if not delta:
+                continue
+            chunks.append(delta)
+            yield {"event": "delta", "text": delta}
+
+        answer = "".join(chunks) or "I couldn't generate an answer for this page."
+
+        await self._persist_assistant_message(session, prepared, content=answer)
+
+        yield {
+            "event": "sources",
+            "sources": [prepared.source_ref.model_dump()],
+        }
+        yield {"event": "done"}
+
+    def _page_config(self):
+        from google.genai import types
+
+        return types.GenerateContentConfig(max_output_tokens=8192)
+
+    async def _prepare_turn(
+        self,
+        session: AsyncSession,
+        request: PageChatRequest,
+        user_id: Optional[int],
+        document: Optional[Document],
+    ) -> _PreparedPageTurn:
+        """Validate, render the page, build the multimodal request + user msg."""
+        from google.genai import types
+
+        # 1. Load the document if the router did not hand one in.
+        if document is None or document.id != request.document_id:
+            doc_result = await session.execute(
+                select(Document).where(Document.id == request.document_id)
+            )
+            document = doc_result.scalar_one_or_none()
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        # 2. Validate the requested page against the document's page count.
+        #    fitz would happily render page -1 (last page) and 500 on an
+        #    out-of-range index; reject both with a 422 instead.
+        self._validate_page_number(request.page_number, document.total_pages)
+
+        # 3. Render the current page as an image (blocking → thread).
+        page_image = await asyncio.to_thread(
+            self.renderer.render_page_to_bytes,
+            document.file_path,
+            request.page_number,
+        )
+
+        # 4. Get chunks from neighboring pages (N-1 and N+1)
         neighbor_context = await self._get_neighbor_context(
             session, document.id, request.page_number
         )
 
-        # 4. Get or create conversation
+        # 5. Get or create conversation (ownership + subject enforced)
         conversation = await self._get_or_create_conversation(
             session, document.subject_id, request.conversation_id, user_id
         )
 
-        # 5. Save user message
+        # 6. Save user message
         user_msg = Message(
             conversation_id=conversation.id,
             role="user",
-            content=f"[Page {request.page_number + 1} of {document.filename}] {request.message}",
+            content=(
+                f"[Page {request.page_number + 1} of {document.filename}] "
+                f"{request.message}"
+            ),
         )
         session.add(user_msg)
         await session.flush()
 
-        # 6. Build prompt
+        # 7. Build prompt parts
         neighbor_text = ""
         if neighbor_context:
             neighbor_text = "Context from surrounding pages:\n" + neighbor_context
@@ -104,24 +203,9 @@ class PageChatAgent:
             question=request.message,
         )
 
-        # 7. Send multimodal request (image + text) to Gemini
-        from google.genai import types
-
         image_part = types.Part.from_bytes(data=page_image, mime_type="image/png")
         text_part = types.Part.from_text(text=prompt_text)
 
-        config = types.GenerateContentConfig(max_output_tokens=8192)
-
-        response = await asyncio.to_thread(
-            self.llm.client.models.generate_content,
-            model=self.llm.model,
-            contents=[image_part, text_part],
-            config=config,
-        )
-
-        answer = response.text or "I couldn't generate an answer for this page."
-
-        # 8. Save assistant message
         source_ref = SourceReference(
             document_id=document.id,
             filename=document.filename,
@@ -130,24 +214,45 @@ class PageChatAgent:
             chunk_id=0,
         )
 
+        return _PreparedPageTurn(
+            conversation=conversation,
+            image_part=image_part,
+            text_part=text_part,
+            source_ref=source_ref,
+            first_user_message=request.message,
+        )
+
+    @staticmethod
+    def _validate_page_number(page_number: int, total_pages: int) -> None:
+        """Reject out-of-range page indices with 422 (0-based; [0, total))."""
+        if page_number < 0 or (total_pages and page_number >= total_pages):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"page_number {page_number} is out of range for a document "
+                    f"with {total_pages} page(s)"
+                ),
+            )
+
+    async def _persist_assistant_message(
+        self,
+        session: AsyncSession,
+        prepared: _PreparedPageTurn,
+        *,
+        content: str,
+    ) -> None:
         assistant_msg = Message(
-            conversation_id=conversation.id,
+            conversation_id=prepared.conversation.id,
             role="assistant",
-            content=answer,
-            sources=[source_ref.model_dump()],
+            content=content,
+            sources=[prepared.source_ref.model_dump()],
         )
         session.add(assistant_msg)
 
-        if not conversation.title:
-            conversation.title = request.message[:100]
+        if not prepared.conversation.title:
+            prepared.conversation.title = prepared.first_user_message[:60]
 
         await session.commit()
-
-        return ChatResponse(
-            message=answer,
-            sources=[source_ref],
-            conversation_id=conversation.id,
-        )
 
     async def _get_neighbor_context(
         self,
@@ -193,17 +298,28 @@ class PageChatAgent:
         conversation_id: Optional[int] = None,
         user_id: Optional[int] = None,
     ) -> Conversation:
-        """Get existing conversation or create a new one (owned by user_id)."""
+        """Get an owned conversation or create a new one (owned by ``user_id``).
+
+        Same ownership rule as the RAG agent: a supplied ``conversation_id`` must
+        belong to ``user_id`` AND ``subject_id`` or we raise 404, so page chat
+        cannot be used to write into / read another user's conversation.
+        """
         if conversation_id:
             result = await session.execute(
                 select(Conversation).where(Conversation.id == conversation_id)
             )
             conv = result.scalar_one_or_none()
-            if conv:
-                return conv
+            if (
+                conv is None
+                or conv.user_id != user_id
+                or conv.subject_id != subject_id
+            ):
+                raise HTTPException(
+                    status_code=404, detail="Conversation not found"
+                )
+            return conv
 
         conv = Conversation(subject_id=subject_id, user_id=user_id)
         session.add(conv)
         await session.flush()
         return conv
-

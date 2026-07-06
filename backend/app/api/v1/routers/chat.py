@@ -1,10 +1,37 @@
-"""Chat API router — RAG chat and page-specific chat (all auth-protected)."""
+"""Chat API router — RAG chat and page-specific chat (all auth-protected).
 
+Streaming protocol (Server-Sent Events)
+========================================
+``POST /chat/`` and ``POST /chat/page`` return ``text/event-stream`` responses.
+Each SSE message is ``event: <name>\\n`` followed by one ``data: <json>\\n`` line
+and a blank line. The event sequence for a successful turn is:
+
+1. ``event: meta``    — ``{"conversation_id": <int>}`` (sent first, exactly once)
+2. ``event: delta``   — ``{"text": "<chunk>"}`` (zero or more, as tokens arrive)
+3. ``event: sources`` — ``[ {document_id, filename, page_number, snippet,
+                            chunk_id}, ... ]`` (sent once, after generation)
+4. ``event: done``    — ``{}`` (terminal marker)
+
+If generation fails *after* streaming has begun, a terminal
+``event: error`` — ``{"detail": "<message>"}`` is emitted instead of
+``sources``/``done``. Failures that occur *before* the first byte (missing
+subject access, no Gemini key, unknown/again-not-owned conversation, bad page
+number) are raised as ordinary HTTP errors (404/403/422) with a JSON body — the
+stream never opens in that case, because the router primes the generator up to
+the ``meta`` event before returning ``StreamingResponse``.
+
+Anti-buffering headers (``Cache-Control: no-cache``, ``X-Accel-Buffering: no``)
+are set so reverse proxies (nginx) don't withhold chunks.
+"""
+
+import json
 import logging
+from typing import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import StreamingResponse
 
 from app.api.deps import CurrentUser
 from app.db.session import get_session
@@ -12,9 +39,9 @@ from app.models.conversation import Conversation
 from app.models.message import Message
 from app.schemas.chat import (
     ChatRequest,
-    ChatResponse,
     ConversationDetailResponse,
     ConversationResponse,
+    ConversationUpdate,
     MessageResponse,
     PageChatRequest,
 )
@@ -30,20 +57,75 @@ from app.services.agents.rag_chat.page_agent import PageChatAgent
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# Headers that keep intermediaries (nginx, etc.) from buffering the SSE stream.
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
 
-@router.post("/", response_model=ChatResponse)
+
+def _sse(event: str, data) -> str:
+    """Serialise one SSE message: ``event:`` + a single JSON ``data:`` line."""
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _event_to_sse(ev: dict) -> str:
+    """Serialise one agent event dict to an SSE wire frame."""
+    name = ev["event"]
+    if name == "meta":
+        return _sse("meta", {"conversation_id": ev["conversation_id"]})
+    if name == "delta":
+        return _sse("delta", {"text": ev["text"]})
+    if name == "sources":
+        return _sse("sources", ev["sources"])
+    if name == "done":
+        return _sse("done", {})
+    return _sse(name, ev.get("data", {}))
+
+
+async def _primed_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
+    """Prime the agent generator up to ``meta`` so pre-stream errors raise HTTP.
+
+    Retrieval, ownership and validation all run before the first (``meta``) agent
+    event is produced. By awaiting that first event *inside the endpoint* — on
+    the RAW agent generator, before any error-swallowing wrapper — those failures
+    (missing subject access, no key, not-owned/again conversation, bad page)
+    propagate as ordinary HTTP responses (404/403/422); the stream never opens.
+
+    Once ``meta`` is in hand we return a body generator that yields it and then
+    continues draining the agent, converting any *mid-stream* failure into a
+    terminal ``event: error`` frame instead of tearing the connection down.
+    """
+    first = await events.__anext__()  # may raise HTTPException (stream not open yet)
+    first_frame = _event_to_sse(first)
+
+    async def _gen() -> AsyncIterator[str]:
+        yield first_frame
+        try:
+            async for ev in events:
+                yield _event_to_sse(ev)
+        except Exception as exc:  # noqa: BLE001 - surface any failure to the client
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            logger.exception("Chat stream failed mid-flight")
+            yield _sse("error", {"detail": detail})
+
+    return _gen()
+
+
+@router.post("/")
 async def chat(
     request: ChatRequest,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
     """
-    Send a message and get a RAG-powered response.
+    Send a message and stream a RAG-powered response as Server-Sent Events.
 
     Requires access to the subject AND a per-user Gemini key. Retrieval is
     subject-scoped by default; if ``folder_id`` is provided, it must belong to
     the subject (else 400) and retrieval is restricted to that folder and all
-    its subfolders.
+    its subfolders. See the module docstring for the SSE event protocol.
     """
     await require_subject_access(session, subject_id=request.subject_id, user=user)
     if request.folder_id is not None:
@@ -53,41 +135,59 @@ async def chat(
     user_api_key = require_user_gemini_key(user)
 
     agent = RagChatAgent(api_key=user_api_key)
-    return await agent.chat(session, request, user_id=user.id)
+    events = agent.chat_stream(session, request, user_id=user.id)
+    body = await _primed_stream(events)
+    return StreamingResponse(
+        body, media_type="text/event-stream", headers=_SSE_HEADERS
+    )
 
 
-@router.post("/page", response_model=ChatResponse)
+@router.post("/page")
 async def chat_about_page(
     request: PageChatRequest,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
     """
-    Ask about a specific PDF page.
+    Ask about a specific PDF page; response is streamed as SSE.
 
     Requires access to the document AND a per-user Gemini key. Sends the page
-    image + neighboring page chunks to Gemini.
+    image + neighboring page chunks to Gemini. The document is loaded and
+    access-checked once here and passed to the agent. ``page_number`` must be a
+    valid 0-based index for the document (else 422).
     """
-    await require_document_access(session, request.document_id, user)
+    document = await require_document_access(session, request.document_id, user)
     user_api_key = require_user_gemini_key(user)
 
     agent = PageChatAgent(api_key=user_api_key)
-    return await agent.chat_about_page(session, request, user_id=user.id)
+    events = agent.chat_about_page_stream(
+        session, request, user_id=user.id, document=document
+    )
+    body = await _primed_stream(events)
+    return StreamingResponse(
+        body, media_type="text/event-stream", headers=_SSE_HEADERS
+    )
 
 
-async def _load_accessible_conversation(
+async def _load_owned_conversation(
     session: AsyncSession, conversation_id: int, user
 ) -> Conversation:
-    """Load a conversation (404) and enforce access to its subject (403)."""
+    """Load a conversation owned by ``user`` or raise 404.
+
+    Conversations are **private**: only their owner may read, rename or delete
+    them. A missing id and a conversation owned by someone else both return 404
+    (indistinguishable), so members of a shared/global subject cannot enumerate
+    or read each other's chats.
+    """
     result = await session.execute(
-        select(Conversation).where(Conversation.id == conversation_id)
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
     )
     conversation = result.scalar_one_or_none()
-    if not conversation:
+    if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    await require_subject_access(
-        session, subject_id=conversation.subject_id, user=user
-    )
     return conversation
 
 
@@ -100,10 +200,8 @@ async def get_conversation(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Get full conversation with all messages (subject access required)."""
-    conversation = await _load_accessible_conversation(
-        session, conversation_id, user
-    )
+    """Get one of the caller's own conversations with all its messages."""
+    conversation = await _load_owned_conversation(session, conversation_id, user)
 
     messages_result = await session.execute(
         select(Message)
@@ -132,6 +230,49 @@ async def get_conversation(
     )
 
 
+@router.patch(
+    "/conversations/{conversation_id}",
+    response_model=ConversationResponse,
+)
+async def rename_conversation(
+    conversation_id: int,
+    body: ConversationUpdate,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    """Rename one of the caller's own conversations (owner-only)."""
+    conversation = await _load_owned_conversation(session, conversation_id, user)
+    conversation.title = body.title
+    await session.commit()
+    await session.refresh(conversation)
+    return ConversationResponse(
+        id=conversation.id,
+        subject_id=conversation.subject_id,
+        title=conversation.title,
+        created_at=str(conversation.created_at),
+    )
+
+
+@router.delete(
+    "/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_conversation(
+    conversation_id: int,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    """Delete one of the caller's own conversations (owner-only, 204).
+
+    Cascade deletes its messages (``Message.conversation`` FK ``ON DELETE
+    CASCADE`` / ORM ``delete-orphan``).
+    """
+    conversation = await _load_owned_conversation(session, conversation_id, user)
+    await session.delete(conversation)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get(
     "/subjects/{subject_id}/conversations",
     response_model=list[ConversationResponse],
@@ -141,12 +282,19 @@ async def list_conversations(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """List conversations for an accessible subject."""
+    """List the caller's own conversations for an accessible subject.
+
+    Requires subject access (404/403 if the subject is missing/forbidden), then
+    returns only conversations owned by the caller — never other members'.
+    """
     await require_subject_access(session, subject_id=subject_id, user=user)
 
     result = await session.execute(
         select(Conversation)
-        .where(Conversation.subject_id == subject_id)
+        .where(
+            Conversation.subject_id == subject_id,
+            Conversation.user_id == user.id,
+        )
         .order_by(Conversation.created_at.desc())
         .limit(50)
     )

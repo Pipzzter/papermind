@@ -1,6 +1,6 @@
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class SourceReference(BaseModel):
@@ -53,4 +53,10 @@ class MessageResponse(BaseModel):
 class ConversationDetailResponse(BaseModel):
     conversation: ConversationResponse
     messages: list[MessageResponse]
+
+
+class ConversationUpdate(BaseModel):
+    """Body for renaming a conversation (PATCH /chat/conversations/{id})."""
+
+    title: str = Field(min_length=1, max_length=512)
 

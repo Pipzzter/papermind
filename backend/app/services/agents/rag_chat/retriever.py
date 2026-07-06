@@ -5,6 +5,7 @@ Hybrid search: vector similarity (pgvector) + BM25 keyword matching (tsvector).
 Results combined via Reciprocal Rank Fusion (RRF).
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -84,8 +85,10 @@ class HybridRetriever:
         if document_ids is not None and len(document_ids) == 0:
             return []
 
-        # 1. Embed the query locally
-        query_embedding = self.embedder.embed_text(query)
+        # 1. Embed the query locally. sentence-transformers runs a heavy,
+        # synchronous CPU (or GPU) forward pass; offload it to a thread so it
+        # doesn't block the event loop and starve concurrent requests.
+        query_embedding = await asyncio.to_thread(self.embedder.embed_text, query)
 
         # 2. Vector similarity search
         vector_results = await self._vector_search(
@@ -203,13 +206,16 @@ class HybridRetriever:
         # Sort by combined score descending
         sorted_ids = sorted(scores.keys(), key=lambda cid: scores[cid], reverse=True)
 
-        # We'll populate full RetrievalResult objects in the agent after fetching chunk details
+        # RRF only needs chunk ids + fused scores. The agent's ``_hydrate_results``
+        # loads the real chunk/document rows in batched queries and DROPS any
+        # chunk that was deleted between retrieval and hydration — so these
+        # id-only placeholders never leak to callers as empty sources.
         results = []
         for chunk_id in sorted_ids:
             results.append(
                 RetrievalResult(
                     chunk_id=chunk_id,
-                    document_id=0,  # Populated later
+                    document_id=0,  # hydrated by the agent (dropped if missing)
                     filename="",
                     page_number=0,
                     content="",

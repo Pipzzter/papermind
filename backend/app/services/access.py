@@ -1,0 +1,235 @@
+"""Access-control helpers for subjects, documents, and per-user Gemini keys.
+
+These encode the exact rules from the API contract:
+
+- subject_accessible(S, U) := S.is_global OR S.owner_id == U.id
+  OR (U.id in subject_members for S)
+- document_accessible(D, U) := D.is_global OR D.owner_id == U.id
+  OR subject_accessible(D.subject, U)
+- members management / document delete := owner only
+
+All "load + check" helpers raise ``HTTPException`` (404/403) so routers stay thin.
+"""
+
+import logging
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import decrypt_secret
+from app.models.document import Document
+from app.models.folder import Folder
+from app.models.subject import Subject
+from app.models.subject_member import SubjectMember
+from app.models.user import User
+
+logger = logging.getLogger(__name__)
+
+GEMINI_KEY_REQUIRED_DETAIL = (
+    "Add your Gemini API key in your profile to chat and upload."
+)
+
+
+async def is_subject_member(
+    session: AsyncSession, subject_id: int, user_id: int
+) -> bool:
+    """Return True if ``user_id`` is an explicit member of ``subject_id``."""
+    result = await session.execute(
+        select(SubjectMember.user_id).where(
+            SubjectMember.subject_id == subject_id,
+            SubjectMember.user_id == user_id,
+        )
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def subject_accessible(
+    session: AsyncSession, subject: Subject, user: User
+) -> bool:
+    """subject_accessible(S, U): global OR owned OR a member."""
+    if subject.is_global:
+        return True
+    if subject.owner_id == user.id:
+        return True
+    return await is_subject_member(session, subject.id, user.id)
+
+
+async def document_accessible(
+    session: AsyncSession, document: Document, user: User
+) -> bool:
+    """document_accessible(D, U): global OR owned OR its subject is accessible."""
+    if document.is_global:
+        return True
+    if document.owner_id == user.id:
+        return True
+    subject = document.subject
+    if subject is None:
+        result = await session.execute(
+            select(Subject).where(Subject.id == document.subject_id)
+        )
+        subject = result.scalar_one_or_none()
+    if subject is None:
+        return False
+    return await subject_accessible(session, subject, user)
+
+
+async def get_subject_or_404(
+    session: AsyncSession, *, subject_id: int | None = None, slug: str | None = None
+) -> Subject:
+    """Load a subject by id or slug, raising 404 if it does not exist."""
+    stmt = select(Subject)
+    if subject_id is not None:
+        stmt = stmt.where(Subject.id == subject_id)
+    elif slug is not None:
+        stmt = stmt.where(Subject.slug == slug)
+    else:  # pragma: no cover - defensive
+        raise ValueError("get_subject_or_404 requires subject_id or slug")
+
+    result = await session.execute(stmt)
+    subject = result.scalar_one_or_none()
+    if subject is None:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    return subject
+
+
+async def require_subject_access(
+    session: AsyncSession, *, subject_id: int | None = None, slug: str | None = None,
+    user: User,
+) -> Subject:
+    """Load a subject (404 if missing) and enforce access (403 if denied)."""
+    subject = await get_subject_or_404(session, subject_id=subject_id, slug=slug)
+    if not await subject_accessible(session, subject, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this subject",
+        )
+    return subject
+
+
+async def require_subject_owner(
+    session: AsyncSession, subject_id: int, user: User
+) -> Subject:
+    """Load a subject (404 if missing) and require the caller is its owner."""
+    subject = await get_subject_or_404(session, subject_id=subject_id)
+    if subject.owner_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the subject owner can perform this action",
+        )
+    return subject
+
+
+async def get_document_or_404(
+    session: AsyncSession, document_id: int
+) -> Document:
+    """Load a document by id, raising 404 if it does not exist."""
+    result = await session.execute(
+        select(Document).where(Document.id == document_id)
+    )
+    document = result.scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+
+async def require_document_access(
+    session: AsyncSession, document_id: int, user: User
+) -> Document:
+    """Load a document (404 if missing) and enforce read access (403 if denied)."""
+    document = await get_document_or_404(session, document_id)
+    if not await document_accessible(session, document, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this document",
+        )
+    return document
+
+
+async def require_document_owner(
+    session: AsyncSession, document_id: int, user: User
+) -> Document:
+    """Load a document (404 if missing) and require the caller is its owner."""
+    document = await get_document_or_404(session, document_id)
+    if document.owner_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the document owner can delete it",
+        )
+    return document
+
+
+async def require_folder_in_subject(
+    session: AsyncSession, *, folder_id: int, subject_id: int
+) -> Folder:
+    """Load a folder and require it belong to ``subject_id`` (else 400).
+
+    Used to scope chat retrieval to a folder: a folder from a different subject
+    (or a non-existent folder id) is rejected so callers cannot read across
+    subject boundaries via the ``folder_id`` parameter.
+    """
+    result = await session.execute(select(Folder).where(Folder.id == folder_id))
+    folder = result.scalar_one_or_none()
+    if folder is None or folder.subject_id != subject_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Folder does not belong to this subject",
+        )
+    return folder
+
+
+async def collect_folder_subtree_document_ids(
+    session: AsyncSession, *, subject_id: int, folder_id: int
+) -> list[int]:
+    """Return ids of documents in ``folder_id`` plus all descendant folders.
+
+    Loads every (id, parent_id) folder pair in the subject and BFS-walks the
+    tree in memory from ``folder_id`` (a single query regardless of depth),
+    yielding the inclusive set of folder ids ({folder_id} ∪ all descendants).
+    Then selects ``Document.id`` for documents whose ``folder_id`` is in that
+    set. Documents at the subject root (``folder_id IS NULL``) are excluded.
+
+    The returned list may be empty (folder exists but contains no documents in
+    its subtree); callers should treat an empty list as "no context".
+    """
+    rows = (
+        await session.execute(
+            select(Folder.id, Folder.parent_id).where(
+                Folder.subject_id == subject_id
+            )
+        )
+    ).all()
+
+    # Build parent -> children adjacency within this subject, then BFS.
+    children: dict[int | None, list[int]] = {}
+    for fid, pid in rows:
+        children.setdefault(pid, []).append(fid)
+
+    subtree: set[int] = {folder_id}
+    queue = list(children.get(folder_id, []))
+    while queue:
+        current = queue.pop()
+        if current in subtree:
+            continue
+        subtree.add(current)
+        queue.extend(children.get(current, []))
+
+    doc_rows = (
+        await session.execute(
+            select(Document.id).where(
+                Document.subject_id == subject_id,
+                Document.folder_id.in_(subtree),
+            )
+        )
+    ).all()
+    return [row[0] for row in doc_rows]
+
+
+def require_user_gemini_key(user: User) -> str:
+    """Return the caller's decrypted Gemini key, or raise 403 if none is set."""
+    if not user.gemini_api_key_encrypted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=GEMINI_KEY_REQUIRED_DETAIL,
+        )
+    return decrypt_secret(user.gemini_api_key_encrypted)

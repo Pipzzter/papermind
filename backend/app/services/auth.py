@@ -9,6 +9,7 @@ from app.schemas.user import UserCreate, UserRead
 from app.services.user import UserService
 from fastapi import HTTPException, status
 from pydantic.v1 import EmailStr
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -34,13 +35,25 @@ class AuthService:
         if user:
             logger.warning("Registration attempt for existing email %s", payload.email)
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="Email already registered",
             )
         hashed_password = get_password_hash(payload.password)
-        return await self.user_service.create_user(
-            payload, hashed_password=hashed_password
-        )
+        try:
+            return await self.user_service.create_user(
+                payload, hashed_password=hashed_password
+            )
+        except IntegrityError as exc:
+            # A concurrent request may have inserted the same email between the
+            # existence check above and this commit; the unique constraint on
+            # ``users.email`` turns that race into a clean 409 instead of a 500.
+            logger.warning(
+                "Race on registration for email %s (unique violation)", payload.email
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email already registered",
+            ) from exc
 
     @staticmethod
     def generate_token(

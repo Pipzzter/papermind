@@ -10,6 +10,7 @@ Orchestrates the full PDF ingestion flow:
 """
 
 import logging
+from typing import Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,9 +27,9 @@ logger = logging.getLogger(__name__)
 class IngestionPipeline:
     """Full pipeline: PDF → vision chunks → embeddings → database."""
 
-    def __init__(self):
+    def __init__(self, api_key: Optional[str] = None):
         self.renderer = PdfRenderer()
-        self.chunker = VisionChunker()
+        self.chunker = VisionChunker(api_key=api_key)
         self.embedder = get_embedder()
 
     async def ingest_pdf(
@@ -37,6 +38,9 @@ class IngestionPipeline:
         subject_id: int,
         file_path: str,
         filename: str,
+        owner_id: Optional[int] = None,
+        is_global: bool = False,
+        folder_id: Optional[int] = None,
     ) -> Document:
         """
         Process a PDF through the full ingestion pipeline.
@@ -59,9 +63,12 @@ class IngestionPipeline:
         # 2. Create Document record
         document = Document(
             subject_id=subject_id,
+            folder_id=folder_id,
             filename=filename,
             file_path=file_path,
             total_pages=total_pages,
+            owner_id=owner_id,
+            is_global=is_global,
         )
         session.add(document)
         await session.flush()  # Get the document ID

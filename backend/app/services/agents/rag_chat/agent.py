@@ -2,7 +2,7 @@
 RAG Chat Agent
 ===============
 Main chat agent that uses hybrid retrieval + Gemini LLM to answer questions
-about university subjects with citations.
+about the user's documents with citations.
 """
 
 import logging
@@ -15,18 +15,19 @@ from app.models.conversation import Conversation
 from app.models.document_chunk import DocumentChunk
 from app.models.message import Message
 from app.schemas.chat import ChatRequest, ChatResponse, SourceReference
+from app.services.access import collect_folder_subtree_document_ids
 from app.services.agents.llm_client import GeminiClient
 from app.services.agents.rag_chat.retriever import HybridRetriever
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """You are a knowledgeable university tutor. Answer the student's question using ONLY the provided source materials.
+SYSTEM_PROMPT = """You are a knowledgeable assistant. Answer the user's question using ONLY the provided source materials.
 
 Rules:
 - Base your answer strictly on the provided sources
 - Cite sources using [1], [2], etc. notation matching the source numbers below
 - If the sources don't contain enough information, say so honestly
-- Respond in the same language as the student's question
+- Respond in the same language as the user's question
 - Be clear and educational in your explanations
 - For formulas, use LaTeX notation when appropriate
 
@@ -36,20 +37,21 @@ Sources:
 Conversation history:
 {history}
 
-Student's question: {question}"""
+User's question: {question}"""
 
 
 class RagChatAgent:
     """RAG-based chat agent for answering subject-specific questions."""
 
-    def __init__(self):
+    def __init__(self, api_key: Optional[str] = None):
         self.retriever = HybridRetriever()
-        self.llm = GeminiClient()
+        self.llm = GeminiClient(api_key=api_key)
 
     async def chat(
         self,
         session: AsyncSession,
         request: ChatRequest,
+        user_id: Optional[int] = None,
     ) -> ChatResponse:
         """
         Process a chat message: retrieve context → build prompt → generate answer.
@@ -57,13 +59,14 @@ class RagChatAgent:
         Args:
             session: Database session
             request: Chat request with message, subject_id, optional conversation_id
+            user_id: ID of the authenticated user (stored on new conversations)
 
         Returns:
             ChatResponse with answer, sources, and conversation_id
         """
         # 1. Get or create conversation
         conversation = await self._get_or_create_conversation(
-            session, request.subject_id, request.conversation_id
+            session, request.subject_id, request.conversation_id, user_id
         )
 
         # 2. Save user message
@@ -75,13 +78,27 @@ class RagChatAgent:
         session.add(user_message)
         await session.flush()
 
-        # 3. Retrieve relevant chunks
+        # 3. Retrieve relevant chunks.
+        # If a folder_id is in play, restrict retrieval to documents in that
+        # folder's subtree (the folder + all descendant folders). subject_id
+        # filtering is kept too (defense in depth). No folder_id => whole subject.
+        document_ids: Optional[list[int]] = None
+        if request.folder_id is not None:
+            document_ids = await collect_folder_subtree_document_ids(
+                session,
+                subject_id=request.subject_id,
+                folder_id=request.folder_id,
+            )
+
         retrieval_results = await self.retriever.search(
-            session, request.message, request.subject_id, top_k=5
+            session,
+            request.message,
+            request.subject_id,
+            top_k=5,
+            document_ids=document_ids,
         )
 
         # 4. Fetch full chunk details
-        sources = []
         if retrieval_results:
             chunk_ids = [r.chunk_id for r in retrieval_results]
             result = await session.execute(
@@ -164,8 +181,9 @@ class RagChatAgent:
         session: AsyncSession,
         subject_id: int,
         conversation_id: Optional[int] = None,
+        user_id: Optional[int] = None,
     ) -> Conversation:
-        """Get existing conversation or create a new one."""
+        """Get existing conversation or create a new one (owned by user_id)."""
         if conversation_id:
             result = await session.execute(
                 select(Conversation).where(Conversation.id == conversation_id)
@@ -174,7 +192,7 @@ class RagChatAgent:
             if conversation:
                 return conversation
 
-        conversation = Conversation(subject_id=subject_id)
+        conversation = Conversation(subject_id=subject_id, user_id=user_id)
         session.add(conversation)
         await session.flush()
         return conversation
@@ -199,7 +217,7 @@ class RagChatAgent:
 
         history_parts = []
         for msg in messages[:-1]:  # Exclude the current user message
-            role = "Student" if msg.role == "user" else "Tutor"
+            role = "User" if msg.role == "user" else "Assistant"
             history_parts.append(f"{role}: {msg.content}")
 
         return "\n".join(history_parts)

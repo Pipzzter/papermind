@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from app.db.base import Base
-from sqlalchemy import Column, DateTime, Integer, String
+from sqlalchemy import Column, DateTime, Integer, String, Text
 from sqlalchemy.sql import func
 
 
@@ -12,6 +12,8 @@ class User(Base):
     email: str = Column(String(255), unique=True, nullable=False, index=True)
     hashed_password: str = Column(String(255), nullable=False)
     full_name: str = Column(String(255), nullable=True)
+    # User's own Gemini API key, encrypted at rest (Fernet). Nullable until set.
+    gemini_api_key_encrypted: str = Column(Text, nullable=True)
     created_at: datetime = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

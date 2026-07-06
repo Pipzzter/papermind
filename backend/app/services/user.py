@@ -6,6 +6,7 @@ from app.models import user as user_models
 from app.schemas.user import UserCreate, UserRead
 from pydantic.v1 import EmailStr
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,13 @@ class UserService:
             full_name=payload.full_name,
         )
         self.session.add(user)
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            # Roll back so the session is usable again and let the caller map
+            # the unique-email violation to a 409.
+            await self.session.rollback()
+            raise
         await self.session.refresh(user)
         logger.info("Created user %s", user.email)
         return UserRead.model_validate(user)

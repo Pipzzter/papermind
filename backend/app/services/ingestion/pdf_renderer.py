@@ -5,7 +5,6 @@ Renders PDF pages to PNG images using PyMuPDF for vision-based chunking.
 """
 
 import logging
-from pathlib import Path
 
 import fitz  # PyMuPDF
 

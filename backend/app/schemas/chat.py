@@ -14,6 +14,7 @@ class SourceReference(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     subject_id: int
+    folder_id: Optional[int] = None
     conversation_id: Optional[int] = None
 
 

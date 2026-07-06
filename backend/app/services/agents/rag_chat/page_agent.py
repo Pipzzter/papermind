@@ -4,7 +4,7 @@ Page Chat Agent
 Handles "Ask about this page" mode:
 - Sends the current page as an image to Gemini
 - Includes text chunks from page N-1 and N+1 as surrounding context
-- Answers the student's question about the specific page
+- Answers the user's question about the specific page
 """
 
 import asyncio
@@ -24,35 +24,36 @@ from app.services.ingestion.pdf_renderer import PdfRenderer
 
 logger = logging.getLogger(__name__)
 
-PAGE_PROMPT = """You are a university tutor helping a student understand a specific page from their lecture materials.
+PAGE_PROMPT = """You are a knowledgeable assistant helping a user understand a specific page from their materials.
 
-The student is looking at: {filename}, Page {page_display}
+The user is looking at: {filename}, Page {page_display}
 
 Here is the page image they are viewing (attached).
 
 {neighbor_context}
 
-Student's question: {question}
+User's question: {question}
 
 Rules:
 - Answer based on what you see in the page image and the surrounding context
 - Be clear and educational
 - If the page contains formulas, explain them step by step
-- Respond in the same language as the student's question
+- Respond in the same language as the user's question
 - If you reference content from neighboring pages, mention it"""
 
 
 class PageChatAgent:
     """Handles page-specific questions using vision + neighbor context."""
 
-    def __init__(self):
+    def __init__(self, api_key: Optional[str] = None):
         self.renderer = PdfRenderer()
-        self.llm = GeminiClient()
+        self.llm = GeminiClient(api_key=api_key)
 
     async def chat_about_page(
         self,
         session: AsyncSession,
         request: PageChatRequest,
+        user_id: Optional[int] = None,
     ) -> ChatResponse:
         """
         Answer a question about a specific PDF page.
@@ -79,7 +80,7 @@ class PageChatAgent:
 
         # 4. Get or create conversation
         conversation = await self._get_or_create_conversation(
-            session, document.subject_id, request.conversation_id
+            session, document.subject_id, request.conversation_id, user_id
         )
 
         # 5. Save user message
@@ -190,8 +191,9 @@ class PageChatAgent:
         session: AsyncSession,
         subject_id: int,
         conversation_id: Optional[int] = None,
+        user_id: Optional[int] = None,
     ) -> Conversation:
-        """Get existing conversation or create a new one."""
+        """Get existing conversation or create a new one (owned by user_id)."""
         if conversation_id:
             result = await session.execute(
                 select(Conversation).where(Conversation.id == conversation_id)
@@ -200,7 +202,7 @@ class PageChatAgent:
             if conv:
                 return conv
 
-        conv = Conversation(subject_id=subject_id)
+        conv = Conversation(subject_id=subject_id, user_id=user_id)
         session.add(conv)
         await session.flush()
         return conv

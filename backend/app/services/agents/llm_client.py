@@ -3,7 +3,8 @@ Gemini LLM Client
 =================
 
 Client for interacting with Google's Gemini API using the official google-genai SDK.
-Supports Gemini 2.5 Flash with thinking_level parameter.
+The Gemini model is configurable via the ``GEMINI_MODEL`` environment variable
+(see ``app.core.config``); it defaults to the latest Gemini flash model.
 """
 
 import asyncio
@@ -18,9 +19,6 @@ from pydantic import BaseModel
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
-
-# Gemini 2.5 Flash model ID
-DEFAULT_MODEL = "gemini-2.5-flash"
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -38,7 +36,8 @@ class GeminiClient:
     """
     Client for Google Gemini API using the official google-genai SDK.
 
-    Supports Gemini 2.5 Flash with:
+    The model is configurable via the ``GEMINI_MODEL`` env var (defaults to the
+    latest Gemini flash model). Features:
     - thinking_level parameter (low/medium/high)
     - Structured output via Pydantic models
     - Retry logic with exponential backoff for rate limits
@@ -51,12 +50,13 @@ class GeminiClient:
 
     def __init__(
         self,
-        model: str = DEFAULT_MODEL,
+        model: Optional[str] = None,
         api_key: Optional[str] = None,
     ) -> None:
-        self.model = model
+        settings = get_settings()
+        self.model = model or settings.gemini_model
         self.client = genai.Client(
-            api_key=api_key or get_settings().gemini_api_key
+            api_key=api_key or settings.gemini_api_key
         )
 
     async def generate(

@@ -60,6 +60,7 @@ class HybridRetriever:
         subject_id: int,
         top_k: int = 5,
         candidate_pool: int = 20,
+        document_ids: Optional[list[int]] = None,
     ) -> list[RetrievalResult]:
         """
         Hybrid search for relevant chunks.
@@ -70,21 +71,30 @@ class HybridRetriever:
             subject_id: Filter to this subject only
             top_k: Number of final results to return
             candidate_pool: Number of candidates from each search method
+            document_ids: Optional list to restrict retrieval to these documents
+                (e.g. a folder subtree). ``None`` = no document filter (whole
+                subject). An EMPTY list means "no documents in scope" and
+                short-circuits to ``[]`` without any DB query.
 
         Returns:
             List of RetrievalResult, ranked by combined score
         """
+        # If a document scope was requested but is empty, there is nothing to
+        # retrieve — skip the DB entirely so the agent answers with no context.
+        if document_ids is not None and len(document_ids) == 0:
+            return []
+
         # 1. Embed the query locally
         query_embedding = self.embedder.embed_text(query)
 
         # 2. Vector similarity search
         vector_results = await self._vector_search(
-            session, query_embedding, subject_id, candidate_pool
+            session, query_embedding, subject_id, candidate_pool, document_ids
         )
 
         # 3. BM25 keyword search
         bm25_results = await self._bm25_search(
-            session, query, subject_id, candidate_pool
+            session, query, subject_id, candidate_pool, document_ids
         )
 
         # 4. Reciprocal Rank Fusion
@@ -99,25 +109,33 @@ class HybridRetriever:
         query_embedding: list[float],
         subject_id: int,
         limit: int,
+        document_ids: Optional[list[int]] = None,
     ) -> list[tuple[int, float]]:
         """Cosine similarity search via pgvector."""
         embedding_str = "[" + ",".join(str(x) for x in query_embedding) + "]"
 
+        params: dict = {
+            "embedding": embedding_str,
+            "subject_id": subject_id,
+            "limit": limit,
+        }
+        doc_filter = ""
+        if document_ids:
+            doc_filter = "AND d.id = ANY(:document_ids)"
+            params["document_ids"] = document_ids
+
         result = await session.execute(
-            text("""
+            text(f"""
                 SELECT dc.id, 1 - (dc.embedding <=> :embedding::vector) AS similarity
                 FROM document_chunks dc
                 JOIN documents d ON dc.document_id = d.id
                 WHERE d.subject_id = :subject_id
+                {doc_filter}
                 AND dc.embedding IS NOT NULL
                 ORDER BY dc.embedding <=> :embedding::vector
                 LIMIT :limit
             """),
-            {
-                "embedding": embedding_str,
-                "subject_id": subject_id,
-                "limit": limit,
-            },
+            params,
         )
         return [(row[0], row[1]) for row in result.fetchall()]
 
@@ -127,27 +145,40 @@ class HybridRetriever:
         query: str,
         subject_id: int,
         limit: int,
+        document_ids: Optional[list[int]] = None,
     ) -> list[tuple[int, float]]:
-        """Full-text search using PostgreSQL tsvector/tsquery."""
-        # Convert query to tsquery format (split words with &)
-        query_terms = " & ".join(query.split())
+        """Full-text search using PostgreSQL tsvector/tsquery.
+
+        Uses ``websearch_to_tsquery`` so arbitrary user input (punctuation,
+        quotes, parentheses, operators) is parsed safely instead of being
+        interpolated into ``to_tsquery`` — the latter raises a Postgres syntax
+        error on characters like ``'``, ``(``, ``!`` or ``:``. The text-search
+        config (``'simple'``) must match the one used to build ``search_vector``
+        during ingestion (see ``IngestionPipeline``), or recall breaks.
+        """
+        params: dict = {
+            "query": query,
+            "subject_id": subject_id,
+            "limit": limit,
+        }
+        doc_filter = ""
+        if document_ids:
+            doc_filter = "AND d.id = ANY(:document_ids)"
+            params["document_ids"] = document_ids
 
         result = await session.execute(
-            text("""
-                SELECT dc.id, ts_rank(dc.search_vector, to_tsquery('simple', :query)) AS rank
+            text(f"""
+                SELECT dc.id, ts_rank(dc.search_vector, websearch_to_tsquery('simple', :query)) AS rank
                 FROM document_chunks dc
                 JOIN documents d ON dc.document_id = d.id
                 WHERE d.subject_id = :subject_id
+                {doc_filter}
                 AND dc.search_vector IS NOT NULL
-                AND dc.search_vector @@ to_tsquery('simple', :query)
+                AND dc.search_vector @@ websearch_to_tsquery('simple', :query)
                 ORDER BY rank DESC
                 LIMIT :limit
             """),
-            {
-                "query": query_terms,
-                "subject_id": subject_id,
-                "limit": limit,
-            },
+            params,
         )
         return [(row[0], row[1]) for row in result.fetchall()]
 

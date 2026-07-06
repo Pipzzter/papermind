@@ -29,6 +29,16 @@ def _env_optional(name: str) -> str | None:
     return value if value not in (None, "") else None
 
 
+def _env_optional_int(name: str) -> int | None:
+    raw_value = _env_optional(name)
+    if raw_value is None:
+        return None
+    try:
+        return int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"Environment variable '{name}' must be an integer") from exc
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = field(default_factory=lambda: _env_required("APP_NAME"))
@@ -46,15 +56,21 @@ class Settings:
     postgres_password: str = field(
         default_factory=lambda: _env_required("POSTGRES_PASSWORD")
     )
-    redis_url: str = field(default_factory=lambda: _env_required("REDIS_URL"))
+    # Redis is not required to boot — nothing currently depends on it. Kept as an
+    # optional setting so future caching/background features can opt in.
+    redis_url: str | None = field(default_factory=lambda: _env_optional("REDIS_URL"))
     secret_key: str = field(default_factory=lambda: _env_required("SECRET_KEY"))
     access_token_expire_minutes: int = field(
         default_factory=lambda: _env_required_int("ACCESS_TOKEN_EXPIRE_MINUTES")
     )
     jwt_algorithm: str = field(default_factory=lambda: _env_required("JWT_ALGORITHM"))
-    email_from: str = field(default_factory=lambda: _env_required("EMAIL_FROM"))
-    smtp_host: str = field(default_factory=lambda: _env_required("SMTP_HOST"))
-    smtp_port: int = field(default_factory=lambda: _env_required_int("SMTP_PORT"))
+    # SMTP / email settings are optional — no outbound email is wired up yet, so
+    # the app must boot without them configured.
+    email_from: str | None = field(default_factory=lambda: _env_optional("EMAIL_FROM"))
+    smtp_host: str | None = field(default_factory=lambda: _env_optional("SMTP_HOST"))
+    smtp_port: int | None = field(
+        default_factory=lambda: _env_optional_int("SMTP_PORT")
+    )
     smtp_user: str | None = field(default_factory=lambda: _env_optional("SMTP_USER"))
     smtp_password: str | None = field(
         default_factory=lambda: _env_optional("SMTP_PASSWORD")
@@ -62,7 +78,14 @@ class Settings:
     log_level: str = field(default_factory=lambda: _env_optional("LOG_LEVEL") or "INFO")
 
     # AI/LLM Settings
-    gemini_api_key: str = field(default_factory=lambda: _env_required("GEMINI_API_KEY"))
+    # Per-user Gemini keys are the source of truth for chat/upload, so the
+    # server-level key is optional (kept only as a convenience default).
+    gemini_api_key: str | None = field(
+        default_factory=lambda: _env_optional("GEMINI_API_KEY")
+    )
+    gemini_model: str = field(
+        default_factory=lambda: _env_optional("GEMINI_MODEL") or "gemini-3.5-flash"
+    )
 
     # Embedding model settings (local sentence-transformers)
     embedding_model: str = field(

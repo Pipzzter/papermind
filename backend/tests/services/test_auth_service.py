@@ -40,7 +40,27 @@ async def test_register_user_existing_email(mock_user_service, user_factory):
     with pytest.raises(HTTPException) as exc:
         await AuthService.register_user(auth_service, payload)
 
-    assert exc.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert exc.value.status_code == status.HTTP_409_CONFLICT
+
+
+async def test_register_user_race_maps_to_conflict(mock_user_service, monkeypatch):
+    """A unique-constraint IntegrityError at commit time becomes a 409."""
+    from sqlalchemy.exc import IntegrityError
+
+    auth_service = AuthService.__new__(AuthService)
+    auth_service.user_service = mock_user_service
+    mock_user_service.get_by_email.return_value = None
+    mock_user_service.create_user.side_effect = IntegrityError(
+        "INSERT", params=None, orig=Exception("duplicate key")
+    )
+    monkeypatch.setattr("app.services.auth.get_password_hash", lambda _: "hashed")
+
+    payload = UserCreate(email="racer@example.com", password="secret")
+
+    with pytest.raises(HTTPException) as exc:
+        await AuthService.register_user(auth_service, payload)
+
+    assert exc.value.status_code == status.HTTP_409_CONFLICT
 
 
 async def test_authenticate_user_success(mock_user_service, user_factory, monkeypatch):

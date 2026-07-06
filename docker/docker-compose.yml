@@ -27,6 +27,10 @@ services:
     container_name: papermind-frontend
     ports:
       - "5173:5173"
+    environment:
+      # Vite dev-server proxy target: reach the backend by its compose service
+      # name inside the Docker network (see frontend/vite.config.ts).
+      - VITE_PROXY_TARGET=http://papermind-backend:8000
     volumes:
       - ../frontend:/app
       - /app/node_modules

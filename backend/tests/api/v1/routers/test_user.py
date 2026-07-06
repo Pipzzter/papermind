@@ -1,59 +1,82 @@
+"""Integration tests for the users router (``/api/v1/users``).
+
+These run against the real test database: a user is registered through the auth
+flow to obtain a JWT, then the authenticated profile / key-management / listing
+endpoints are exercised end-to-end.
+"""
+
 import pytest
-from app.schemas.user import UserRead
 from fastapi import status
 from httpx import AsyncClient
-from pydantic.v1 import EmailStr
+
+pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.asyncio
-async def test_create_user_success(async_client: AsyncClient, mock_user_service):
-    payload = {"email": "test@example.com", "password": "StrongPass123"}
-    mock_user_service.create_user.return_value = UserRead(
-        id=1, email=EmailStr(payload["email"]), full_name=None
+async def _register_and_token(client: AsyncClient, email: str, password: str) -> str:
+    """Register a user and return a bearer token for them."""
+    resp = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password, "full_name": "Test User"},
+    )
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    return resp.json()["access_token"]
+
+
+async def test_get_me_returns_profile(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "me@example.com", "secretpw")
+
+    resp = await async_client.get(
+        "/api/v1/users/me", headers={"Authorization": f"Bearer {token}"}
     )
 
-    response = await async_client.post("/api/v1/user/", json=payload)
-
-    assert response.status_code == status.HTTP_201_CREATED
-    assert response.json()["email"] == payload["email"]
-    mock_user_service.get_by_email.assert_awaited_once_with(payload["email"])
-    mock_user_service.create_user.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_create_user_duplicate_email(
-    async_client: AsyncClient, mock_user_service
-):
-    mock_user_service.get_by_email.return_value = object()
-    payload = {"email": "duplicate@example.com", "password": "StrongPass123"}
-
-    response = await async_client.post("/api/v1/user/", json=payload)
-
-    assert response.status_code == status.HTTP_400_BAD_REQUEST
-    assert response.json()["detail"] == "Email already registered"
+    assert resp.status_code == status.HTTP_200_OK
+    body = resp.json()
+    assert body["email"] == "me@example.com"
+    assert body["full_name"] == "Test User"
+    assert body["has_gemini_key"] is False
 
 
-@pytest.mark.asyncio
-async def test_create_user_validation_error(
-    async_client: AsyncClient, mock_user_service
-):
-    payload = {"password": "123"}
-
-    response = await async_client.post("/api/v1/user/", json=payload)
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    mock_user_service.get_by_email.assert_not_called()
+async def test_get_me_requires_auth(async_client: AsyncClient):
+    resp = await async_client.get("/api/v1/users/me")
+    assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
-@pytest.mark.asyncio
-async def test_list_users(async_client: AsyncClient, mock_user_service):
-    expected = [
-        UserRead(id=1, email=EmailStr("one@example.com"), full_name="One").model_dump()
-    ]
-    mock_user_service.list_users.return_value = expected
+async def test_set_and_delete_gemini_key(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "key@example.com", "secretpw")
+    headers = {"Authorization": f"Bearer {token}"}
 
-    response = await async_client.get("/api/v1/user/")
+    set_resp = await async_client.put(
+        "/api/v1/users/me/gemini-key",
+        json={"api_key": "sk-test-abc123"},
+        headers=headers,
+    )
+    assert set_resp.status_code == status.HTTP_200_OK
+    assert set_resp.json()["has_gemini_key"] is True
 
-    assert response.status_code == status.HTTP_200_OK
-    assert response.json() == expected
-    mock_user_service.list_users.assert_awaited_once()
+    # The profile now reflects the stored key.
+    me_resp = await async_client.get("/api/v1/users/me", headers=headers)
+    assert me_resp.json()["has_gemini_key"] is True
+
+    del_resp = await async_client.delete("/api/v1/users/me/gemini-key", headers=headers)
+    assert del_resp.status_code == status.HTTP_204_NO_CONTENT
+
+    me_resp2 = await async_client.get("/api/v1/users/me", headers=headers)
+    assert me_resp2.json()["has_gemini_key"] is False
+
+
+async def test_list_users_requires_auth(async_client: AsyncClient):
+    resp = await async_client.get("/api/v1/users/")
+    assert resp.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_list_users_returns_registered_users(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "lister@example.com", "secretpw")
+    await _register_and_token(async_client, "other@example.com", "secretpw")
+
+    resp = await async_client.get(
+        "/api/v1/users/", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert resp.status_code == status.HTTP_200_OK
+    emails = {u["email"] for u in resp.json()}
+    assert {"lister@example.com", "other@example.com"} <= emails

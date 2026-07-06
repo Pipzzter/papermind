@@ -1,5 +1,10 @@
+# Development / test-only dependencies, pinned to exact versions.
+# Install with:  pip install -r requirements-dev.txt   (pulls in requirements.txt)
 -r requirements.txt
-pre-commit
-black
-isort
-ruff
+
+pytest==9.1.1
+pytest-asyncio==1.4.0
+ruff==0.15.20
+pre-commit==4.6.0
+black==26.5.1
+isort==8.0.1

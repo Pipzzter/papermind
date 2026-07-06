@@ -1,0 +1,20 @@
+# Normalize line endings across platforms.
+# Default: let Git decide text vs binary and normalize to LF in the repo.
+* text=auto
+
+# Explicitly enforce LF for source and text files (checked out with LF everywhere).
+*.py    text eol=lf
+*.ts    text eol=lf
+*.vue   text eol=lf
+*.css   text eol=lf
+*.md    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+*.toml  text eol=lf
+*.ini   text eol=lf
+
+# Binary files must never be modified (no EOL conversion, no diff).
+*.png   binary
+*.pdf   binary
+*.ico   binary

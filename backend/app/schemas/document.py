@@ -14,6 +14,14 @@ class DocumentResponse(BaseModel):
     is_global: bool = False
     owner_id: Optional[int] = None
 
+    # Ingestion status fields — included so a tree UI can render status chips
+    # for every document in a subject list without N extra status calls.
+    status: str = "pending"
+    page_count: Optional[int] = None
+    pages_processed: int = 0
+    error_message: Optional[str] = None
+    ingested_at: Optional[datetime] = None
+
     model_config = {"from_attributes": True}
 
 
@@ -45,9 +53,20 @@ class DocumentChunkResponse(BaseModel):
 
 
 class IngestionStatusResponse(BaseModel):
+    """Real-time ingestion status for a document (GET /documents/{id}/status).
+
+    ``status`` is one of ``pending | processing | completed | failed``. While
+    ``pending``/``processing`` the client should poll (recommended every ~2s).
+    ``pages_processed`` / ``page_count`` drive a progress bar; ``page_count`` is
+    null until the worker has opened the PDF. ``error_message`` carries a
+    failure reason when ``failed`` (and a partial-failure warning otherwise).
+    """
+
     document_id: int
     filename: str
-    total_pages: int
-    total_chunks: int
-    status: str = "completed"
-
+    status: str
+    page_count: Optional[int] = None
+    pages_processed: int = 0
+    total_chunks: int = 0
+    error_message: Optional[str] = None
+    ingested_at: Optional[datetime] = None

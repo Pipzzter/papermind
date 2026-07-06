@@ -1,15 +1,59 @@
+export interface User {
+  id: number
+  email: string
+  full_name: string | null
+  has_gemini_key: boolean
+}
+
+/** A lighter user shape returned by member/user-list endpoints (no key flag). */
+export interface UserSummary {
+  id: number
+  email: string
+  full_name: string | null
+}
+
+export interface AuthResponse {
+  access_token: string
+  token_type: string
+}
+
 export interface Subject {
   id: number
   name: string
   slug: string
-  semester: number
   description: string | null
   created_at: string
   document_count: number
+  is_global: boolean
+  is_owner: boolean
+  member_count: number
+  /**
+   * Whether the current user has subscribed ("added to my knowledge") this
+   * subject. Present on entries from GET /subjects/public; optional elsewhere.
+   */
+  is_subscribed?: boolean
 }
 
 export interface SubjectListResponse {
   subjects: Subject[]
+}
+
+export interface CreateSubjectRequest {
+  name: string
+  slug: string
+  description?: string
+  is_global?: boolean
+}
+
+/**
+ * Partial update for an owned subject (PATCH /subjects/{id}). Used primarily by
+ * the Knowledge Library visibility toggle (`is_global`), with optional metadata
+ * edits. All fields are optional; send only what changes.
+ */
+export interface UpdateSubjectRequest {
+  is_global?: boolean
+  name?: string
+  description?: string
 }
 
 export interface DocumentInfo {
@@ -18,6 +62,31 @@ export interface DocumentInfo {
   filename: string
   total_pages: number
   uploaded_at: string
+  is_global: boolean
+  owner_id: number
+  /** Parent folder id, or null when the document sits at the subject root. */
+  folder_id: number | null
+}
+
+/** A folder used to organise a subject's materials into a nested tree. */
+export interface Folder {
+  id: number
+  subject_id: number
+  /** Parent folder id, or null when the folder is at the subject root. */
+  parent_id: number | null
+  name: string
+  created_at: string
+}
+
+export interface FolderListResponse {
+  folders: Folder[]
+}
+
+export interface DocumentUploadResponse {
+  document_id: number
+  filename: string
+  total_pages: number
+  total_chunks: number
 }
 
 export interface DocumentListResponse {
@@ -35,6 +104,12 @@ export interface SourceReference {
 export interface ChatRequest {
   message: string
   subject_id: number
+  /**
+   * Optional folder to scope retrieval to. When null/omitted the whole subject
+   * is used; when set, only that folder's materials (and subfolders) are
+   * searched.
+   */
+  folder_id?: number | null
   conversation_id?: number | null
 }
 

@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import { ref, onMounted, computed } from 'vue'
+import { useAuthStore } from '@/stores/auth'
+import { subjectsApi, usersApi } from '@/api/services'
+import type { Subject } from '@/types'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import AlertBanner from '@/components/ui/AlertBanner.vue'
+import SubjectMembers from '@/components/profile/SubjectMembers.vue'
+import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
+
+const auth = useAuthStore()
+
+// --- Subjects (owned) ---
+const subjects = ref<Subject[]>([])
+const subjectsLoading = ref(true)
+const ownedSubjects = computed(() => subjects.value.filter((s) => s.is_owner))
+const showNewSubject = ref(false)
+
+// --- Gemini key ---
+const geminiKey = ref('')
+const keySaving = ref(false)
+const keyRemoving = ref(false)
+const keyMessage = ref('')
+const keyError = ref('')
+
+async function loadSubjects() {
+  subjectsLoading.value = true
+  try {
+    const res = await subjectsApi.list()
+    subjects.value = res.subjects
+  } catch (e) {
+    console.error('Failed to load subjects:', e)
+  } finally {
+    subjectsLoading.value = false
+  }
+}
+
+onMounted(async () => {
+  // Refresh user (in case the key state changed elsewhere) + subjects.
+  try {
+    await auth.fetchMe()
+  } catch (e) {
+    console.error('Failed to refresh profile:', e)
+  }
+  await loadSubjects()
+})
+
+async function saveKey() {
+  const key = geminiKey.value.trim()
+  if (!key || keySaving.value) return
+  keySaving.value = true
+  keyMessage.value = ''
+  keyError.value = ''
+  try {
+    await usersApi.setGeminiKey(key)
+    await auth.fetchMe()
+    geminiKey.value = ''
+    keyMessage.value = 'Gemini API key saved.'
+  } catch (e) {
+    keyError.value = e instanceof Error ? e.message : 'Failed to save key.'
+  } finally {
+    keySaving.value = false
+  }
+}
+
+async function removeKey() {
+  if (keyRemoving.value) return
+  keyRemoving.value = true
+  keyMessage.value = ''
+  keyError.value = ''
+  try {
+    await usersApi.removeGeminiKey()
+    await auth.fetchMe()
+    keyMessage.value = 'Gemini API key removed.'
+  } catch (e) {
+    keyError.value = e instanceof Error ? e.message : 'Failed to remove key.'
+  } finally {
+    keyRemoving.value = false
+  }
+}
+
+function onSubjectCreated(subject: Subject) {
+  subjects.value.push(subject)
+  showNewSubject.value = false
+}
+
+const userInitial = computed(() => {
+  const u = auth.user
+  if (!u) return '?'
+  return (u.full_name || u.email).charAt(0).toUpperCase()
+})
+</script>
+
+<template>
+  <div class="mx-auto max-w-3xl animate-fade-in">
+    <header class="mb-8">
+      <span class="eyebrow mb-3">
+        <AppIcon name="settings" class="h-3.5 w-3.5" />
+        Settings
+      </span>
+      <h1 class="text-3xl font-bold tracking-tight text-ink">Your profile</h1>
+      <p class="mt-2 text-ink-muted">Manage your account, API key, and shared subjects.</p>
+    </header>
+
+    <div class="space-y-6">
+      <!-- ===================== Account ===================== -->
+      <section class="card p-6">
+        <h2 class="flex items-center gap-2 text-lg font-semibold text-ink">
+          <AppIcon name="user" class="h-5 w-5 text-accent-soft" />
+          Account
+        </h2>
+        <div class="mt-5 flex items-center gap-4">
+          <span
+            class="grid h-14 w-14 shrink-0 place-items-center rounded-2xl accent-gradient text-xl font-bold text-white shadow-glow ring-1 ring-white/10"
+          >
+            {{ userInitial }}
+          </span>
+          <div class="min-w-0">
+            <div v-if="auth.user?.full_name" class="truncate text-base font-semibold text-ink">
+              {{ auth.user.full_name }}
+            </div>
+            <div class="truncate text-sm text-ink-muted">{{ auth.user?.email }}</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== Gemini key ===================== -->
+      <section class="card p-6">
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <h2 class="flex items-center gap-2 text-lg font-semibold text-ink">
+              <AppIcon name="key" class="h-5 w-5 text-accent-soft" />
+              Gemini API key
+            </h2>
+            <p class="mt-1.5 text-sm text-ink-muted">
+              Chatting and uploading PDFs <strong class="text-ink-soft">require</strong> your own
+              Google Gemini API key. It is stored securely and never shown again.
+            </p>
+          </div>
+          <span
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium"
+            :class="
+              auth.hasGeminiKey
+                ? 'border-success/40 bg-success/10 text-success'
+                : 'border-line bg-surface text-ink-muted'
+            "
+          >
+            <AppIcon :name="auth.hasGeminiKey ? 'check' : 'alert'" class="h-3.5 w-3.5" />
+            {{ auth.hasGeminiKey ? 'Key set' : 'No key' }}
+          </span>
+        </div>
+
+        <AlertBanner v-if="keyError" :message="keyError" class="mt-4" />
+        <AlertBanner v-if="keyMessage" variant="success" :message="keyMessage" class="mt-4" />
+
+        <form class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center" @submit.prevent="saveKey">
+          <div class="relative flex-1">
+            <AppIcon
+              name="key"
+              class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+            />
+            <input
+              v-model="geminiKey"
+              type="password"
+              autocomplete="off"
+              :placeholder="auth.hasGeminiKey ? 'Enter a new key to replace…' : 'Paste your Gemini API key'"
+              class="w-full rounded-xl2 border border-line bg-surface-soft py-2.5 pl-9 pr-3.5 text-sm text-ink shadow-soft transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            class="btn-primary px-4 py-2.5 text-sm"
+            :disabled="keySaving || !geminiKey.trim()"
+          >
+            <AppIcon v-if="keySaving" name="spinner" class="h-4 w-4 animate-spin" />
+            <span>{{ keySaving ? 'Saving…' : 'Save key' }}</span>
+          </button>
+        </form>
+
+        <button
+          v-if="auth.hasGeminiKey"
+          type="button"
+          class="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-danger transition-opacity hover:opacity-80 disabled:opacity-50"
+          :disabled="keyRemoving"
+          @click="removeKey"
+        >
+          <AppIcon :name="keyRemoving ? 'spinner' : 'trash'" class="h-4 w-4" :class="keyRemoving ? 'animate-spin' : ''" />
+          Remove key
+        </button>
+      </section>
+
+      <!-- ===================== My subjects & sharing ===================== -->
+      <section class="card p-6">
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <h2 class="flex items-center gap-2 text-lg font-semibold text-ink">
+              <AppIcon name="users" class="h-5 w-5 text-accent-soft" />
+              My subjects &amp; sharing
+            </h2>
+            <p class="mt-1.5 text-sm text-ink-muted">
+              Subjects you own. Add members by email to share access.
+            </p>
+          </div>
+          <button type="button" class="btn-primary shrink-0 px-3.5 py-2 text-sm" @click="showNewSubject = true">
+            <AppIcon name="plus" class="h-4 w-4" />
+            <span class="hidden sm:inline">New subject</span>
+          </button>
+        </div>
+
+        <div class="mt-5">
+          <div v-if="subjectsLoading" class="space-y-2">
+            <div v-for="n in 3" :key="n" class="h-14 animate-pulse rounded-xl2 border border-line bg-surface/60" />
+          </div>
+
+          <div
+            v-else-if="ownedSubjects.length === 0"
+            class="flex flex-col items-center rounded-xl2 border border-dashed border-line px-6 py-10 text-center"
+          >
+            <span class="grid h-12 w-12 place-items-center rounded-xl border border-line bg-surface-strong text-ink-muted">
+              <AppIcon name="book" class="h-6 w-6" />
+            </span>
+            <p class="mt-3 text-sm font-medium text-ink">You don't own any subjects yet</p>
+            <p class="mt-1 max-w-sm text-sm text-ink-muted">
+              Create a subject to upload materials and share it with classmates.
+            </p>
+          </div>
+
+          <div v-else class="space-y-2.5">
+            <SubjectMembers v-for="subject in ownedSubjects" :key="subject.id" :subject="subject" />
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <NewSubjectModal
+      v-if="showNewSubject"
+      @close="showNewSubject = false"
+      @created="onSubjectCreated"
+    />
+  </div>
+</template>

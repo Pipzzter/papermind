@@ -23,10 +23,11 @@ export default defineConfig({
     hmr: {
       clientPort: 5173,
     },
-    allowedHosts: ['hauntedly-venose-melissa.ngrok-free.dev'],
     proxy: {
       '/api': {
-        target: 'http://backend:8000',
+        // Overridable so the same config works locally and in Docker.
+        // Docker Compose sets VITE_PROXY_TARGET=http://papermind-backend:8000.
+        target: process.env.VITE_PROXY_TARGET ?? 'http://localhost:8000',
         changeOrigin: true,
       },
     },

@@ -1,0 +1,264 @@
+<script setup lang="ts">
+/**
+ * Lightweight inline-SVG icon set (stroke-based, 24x24 viewBox).
+ * Use: <AppIcon name="chat" class="w-5 h-5" />
+ */
+type IconName =
+  | 'logo'
+  | 'chat'
+  | 'home'
+  | 'target'
+  | 'sparkles'
+  | 'document'
+  | 'arrow-right'
+  | 'arrow-left'
+  | 'chevron-left'
+  | 'chevron-right'
+  | 'send'
+  | 'close'
+  | 'pin'
+  | 'search'
+  | 'layers'
+  | 'book'
+  | 'user'
+  | 'users'
+  | 'logout'
+  | 'key'
+  | 'upload'
+  | 'plus'
+  | 'trash'
+  | 'mail'
+  | 'globe'
+  | 'compass'
+  | 'check'
+  | 'lock'
+  | 'eye'
+  | 'eye-off'
+  | 'settings'
+  | 'spinner'
+  | 'alert'
+  | 'folder'
+  | 'folder-open'
+  | 'folder-plus'
+  | 'file'
+  | 'chevron'
+  | 'edit'
+  | 'dots'
+
+withDefaults(defineProps<{ name: IconName }>(), {})
+</script>
+
+<template>
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.75"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <!-- logo: stacked pages + spark -->
+    <template v-if="name === 'logo'">
+      <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H14l4 4v9.5A1.5 1.5 0 0 1 16.5 18H6.5A1.5 1.5 0 0 1 5 16.5z" />
+      <path d="M14 3v4h4" />
+      <path d="M8.5 11.5h6M8.5 14h4" />
+      <path d="M18.5 18.5l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z" fill="currentColor" stroke="none" />
+    </template>
+
+    <template v-else-if="name === 'chat'">
+      <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v8a1.5 1.5 0 0 1-1.5 1.5H9l-4 4v-4H5.5A1.5 1.5 0 0 1 4 13.5z" />
+      <path d="M8 8.5h8M8 11h5" />
+    </template>
+
+    <template v-else-if="name === 'home'">
+      <path d="M4 11.5 12 4l8 7.5" />
+      <path d="M6 10v9.5h12V10" />
+      <path d="M10 19.5v-5h4v5" />
+    </template>
+
+    <template v-else-if="name === 'target'">
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="4" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+    </template>
+
+    <template v-else-if="name === 'sparkles'">
+      <path d="M12 3.5 13.6 9 19 10.6 13.6 12.2 12 17.7 10.4 12.2 5 10.6 10.4 9z" />
+      <path d="M18 4.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8L15.5 7l1.8-.7z" />
+    </template>
+
+    <template v-else-if="name === 'document'">
+      <path d="M6 4.5A1.5 1.5 0 0 1 7.5 3H14l4 4v11.5A1.5 1.5 0 0 1 16.5 21h-9A1.5 1.5 0 0 1 6 19.5z" />
+      <path d="M14 3v4h4" />
+      <path d="M9 12h6M9 15h6M9 9h2" />
+    </template>
+
+    <template v-else-if="name === 'arrow-right'">
+      <path d="M5 12h14M13 6l6 6-6 6" />
+    </template>
+
+    <template v-else-if="name === 'arrow-left'">
+      <path d="M19 12H5M11 6l-6 6 6 6" />
+    </template>
+
+    <template v-else-if="name === 'chevron-left'">
+      <path d="M15 6l-6 6 6 6" />
+    </template>
+
+    <template v-else-if="name === 'chevron-right'">
+      <path d="M9 6l6 6-6 6" />
+    </template>
+
+    <template v-else-if="name === 'send'">
+      <path d="M5 12 20 4l-5 16-3.5-6.5z" />
+      <path d="M11.5 13.5 20 4" />
+    </template>
+
+    <template v-else-if="name === 'close'">
+      <path d="M6 6l12 12M18 6 6 18" />
+    </template>
+
+    <template v-else-if="name === 'pin'">
+      <path d="M9 3h6l-1 6 4 3v2H6v-2l4-3z" />
+      <path d="M12 14v7" />
+    </template>
+
+    <template v-else-if="name === 'search'">
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="m20 20-3.5-3.5" />
+    </template>
+
+    <template v-else-if="name === 'layers'">
+      <path d="M12 3 21 8l-9 5-9-5z" />
+      <path d="m3 13 9 5 9-5M3 16.5l9 5 9-5" />
+    </template>
+
+    <template v-else-if="name === 'book'">
+      <path d="M5 5.5A1.5 1.5 0 0 1 6.5 4H11v15.5H6.5A1.5 1.5 0 0 0 5 21z" />
+      <path d="M19 5.5A1.5 1.5 0 0 0 17.5 4H13v15.5h4.5A1.5 1.5 0 0 1 19 21z" />
+    </template>
+
+    <template v-else-if="name === 'user'">
+      <circle cx="12" cy="8" r="4" />
+      <path d="M5 20c0-3.3 3.1-6 7-6s7 2.7 7 6" />
+    </template>
+
+    <template v-else-if="name === 'users'">
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M3 20c0-3 2.7-5.5 6-5.5s6 2.5 6 5.5" />
+      <path d="M16 5.2a3.5 3.5 0 0 1 0 6.6M17.5 14.7c2.1.5 3.5 2.2 3.5 4.3" />
+    </template>
+
+    <template v-else-if="name === 'logout'">
+      <path d="M14 4.5H6.5A1.5 1.5 0 0 0 5 6v12a1.5 1.5 0 0 0 1.5 1.5H14" />
+      <path d="M17 8.5 21 12l-4 3.5M21 12H10" />
+    </template>
+
+    <template v-else-if="name === 'key'">
+      <circle cx="8" cy="14" r="4" />
+      <path d="m10.8 11.2 8.2-8.2M16 6l2.5 2.5M14 8l2.5 2.5" />
+    </template>
+
+    <template v-else-if="name === 'upload'">
+      <path d="M12 16V4M8 8l4-4 4 4" />
+      <path d="M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16" />
+    </template>
+
+    <template v-else-if="name === 'plus'">
+      <path d="M12 5v14M5 12h14" />
+    </template>
+
+    <template v-else-if="name === 'trash'">
+      <path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" />
+      <path d="M6 7v12.5A1.5 1.5 0 0 0 7.5 21h9a1.5 1.5 0 0 0 1.5-1.5V7M10 11v6M14 11v6" />
+    </template>
+
+    <template v-else-if="name === 'mail'">
+      <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" />
+      <path d="m4.5 7 7.5 6 7.5-6" />
+    </template>
+
+    <template v-else-if="name === 'globe'">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.5 2.3 3.9 5.4 4 8.5-.1 3.1-1.5 6.2-4 8.5-2.5-2.3-3.9-5.4-4-8.5.1-3.1 1.5-6.2 4-8.5z" />
+    </template>
+
+    <!-- compass: explore / discover -->
+    <template v-else-if="name === 'compass'">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m15.5 8.5-2 5-5 2 2-5z" />
+    </template>
+
+    <template v-else-if="name === 'check'">
+      <path d="M5 12.5 10 17l9-10" />
+    </template>
+
+    <template v-else-if="name === 'lock'">
+      <path d="M6.5 10.5h11A1.5 1.5 0 0 1 19 12v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5z" />
+      <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+    </template>
+
+    <template v-else-if="name === 'eye'">
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </template>
+
+    <template v-else-if="name === 'eye-off'">
+      <path d="M4 4l16 16" />
+      <path d="M9.6 5.9A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.8 3.5M6.4 7.6A16 16 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 2.5-.4" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </template>
+
+    <template v-else-if="name === 'settings'">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 2.5v2.2M12 19.3v2.2M4.2 7l1.9 1.1M17.9 15.9l1.9 1.1M4.2 17l1.9-1.1M17.9 8.1 19.8 7M2.5 12h2.2M19.3 12h2.2" />
+    </template>
+
+    <template v-else-if="name === 'spinner'">
+      <path d="M12 3a9 9 0 1 0 9 9" />
+    </template>
+
+    <template v-else-if="name === 'alert'">
+      <path d="M12 3.5 21 19H3z" />
+      <path d="M12 9.5v4M12 16.2v.1" />
+    </template>
+
+    <template v-else-if="name === 'folder'">
+      <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h3.6a1.5 1.5 0 0 1 1.2.6l.9 1.2a1.5 1.5 0 0 0 1.2.6h6.1A1.5 1.5 0 0 1 21 9.9v7.6a1.5 1.5 0 0 1-1.5 1.5h-14A1.5 1.5 0 0 1 4 17.5z" />
+    </template>
+
+    <!-- folder-open: an open folder (front flap angled out) -->
+    <template v-else-if="name === 'folder-open'">
+      <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h3.6a1.5 1.5 0 0 1 1.2.6l.9 1.2a1.5 1.5 0 0 0 1.2.6h5.1A1.5 1.5 0 0 1 19 9.9v1.1" />
+      <path d="M3.3 19h13.4a1 1 0 0 0 .96-.73l1.7-6A1 1 0 0 0 18.4 11H7.6a1 1 0 0 0-.96.73l-1.7 6A1 1 0 0 1 4 18.5z" />
+    </template>
+
+    <template v-else-if="name === 'folder-plus'">
+      <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h3.6a1.5 1.5 0 0 1 1.2.6l.9 1.2a1.5 1.5 0 0 0 1.2.6h6.1A1.5 1.5 0 0 1 21 9.9v7.6a1.5 1.5 0 0 1-1.5 1.5h-14A1.5 1.5 0 0 1 4 17.5z" />
+      <path d="M12 11.5v5M9.5 14h5" />
+    </template>
+
+    <template v-else-if="name === 'file'">
+      <path d="M7 4.5A1.5 1.5 0 0 1 8.5 3H14l4 4v12.5A1.5 1.5 0 0 1 16.5 21h-8A1.5 1.5 0 0 1 7 19.5z" />
+      <path d="M14 3v4h4" />
+    </template>
+
+    <!-- chevron: small right caret used for tree expand toggles (rotate via class) -->
+    <template v-else-if="name === 'chevron'">
+      <path d="M9 6l6 6-6 6" />
+    </template>
+
+    <template v-else-if="name === 'edit'">
+      <path d="M4 16.5V20h3.5L18 9.5 14.5 6z" />
+      <path d="M13 7.5 16.5 11" />
+    </template>
+
+    <template v-else-if="name === 'dots'">
+      <circle cx="12" cy="5.5" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="18.5" r="1.2" fill="currentColor" stroke="none" />
+    </template>
+  </svg>
+</template>

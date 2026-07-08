@@ -222,6 +222,21 @@ def _disable_rate_limiting():
         limiter.enabled = previous
 
 
+@pytest.fixture(autouse=True)
+def _stub_gemini_key_validation(monkeypatch):
+    """Never call the real Gemini API when a user saves an API key in tests.
+
+    Session 1 added live key validation on ``PUT /users/me/gemini-key`` (a real
+    Gemini call). Tests set dummy keys, so stub the validation to a no-op
+    suite-wide; tests asserting the rejection path re-patch it locally.
+    """
+    from app.api.v1.routers import user as user_router
+
+    monkeypatch.setattr(
+        user_router, "_validate_gemini_key_sync", lambda api_key: None
+    )
+
+
 @pytest.fixture()
 def mock_user_repository():
     """A fully mocked ``AsyncSession`` for service-layer unit tests (no DB)."""

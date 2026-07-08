@@ -6,6 +6,15 @@ from app.models.document import Document  # noqa: F401
 from app.models.document_chunk import DocumentChunk  # noqa: F401
 from app.models.conversation import Conversation  # noqa: F401
 from app.models.message import Message  # noqa: F401
+from app.models.study import (  # noqa: F401
+    Flashcard,
+    FlashcardDeck,
+    Quiz,
+    QuizAnswer,
+    QuizAttempt,
+    QuizQuestion,
+    StudyGuide,
+)
 
 __all__ = [
     "User",
@@ -16,4 +25,11 @@ __all__ = [
     "DocumentChunk",
     "Conversation",
     "Message",
+    "StudyGuide",
+    "Quiz",
+    "QuizQuestion",
+    "QuizAttempt",
+    "QuizAnswer",
+    "FlashcardDeck",
+    "Flashcard",
 ]

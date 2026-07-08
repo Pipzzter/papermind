@@ -10,7 +10,7 @@ The Gemini model is configurable via the ``GEMINI_MODEL`` environment variable
 import asyncio
 import logging
 import random
-from typing import Optional, Type, TypeVar
+from typing import Any, AsyncIterator, Optional, Type, TypeVar
 
 from google import genai
 from google.genai import types
@@ -21,6 +21,22 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+# Sentinel used to signal exhaustion when pumping a blocking iterator across
+# ``asyncio.to_thread`` (``StopIteration`` cannot cross a thread boundary).
+_STREAM_DONE = object()
+
+
+def _next_or_done(iterator) -> object:
+    """Return ``next(iterator)`` or the ``_STREAM_DONE`` sentinel at exhaustion.
+
+    ``StopIteration`` raised inside a worker thread cannot propagate out of
+    ``asyncio.to_thread`` cleanly, so we translate it into a sentinel value.
+    """
+    try:
+        return next(iterator)
+    except StopIteration:
+        return _STREAM_DONE
 
 
 class GeminiResponse(BaseModel):
@@ -86,6 +102,58 @@ class GeminiClient:
         )
 
         return await self._call_with_retry(prompt, config, max_retries)
+
+    async def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: int = 65536,
+    ) -> AsyncIterator[str]:
+        """Stream text deltas for a plain-text prompt.
+
+        Wraps the SDK's synchronous ``generate_content_stream`` iterator and
+        pumps it across ``asyncio.to_thread`` so the blocking network reads never
+        stall the event loop. Yields each chunk's ``.text`` as it arrives.
+
+        Note: unlike :meth:`generate`, streaming does not retry mid-stream —
+        transient failures before the first token surface as exceptions to the
+        caller (the router turns them into an ``event: error``).
+        """
+        config = types.GenerateContentConfig(max_output_tokens=max_tokens)
+        async for chunk in self.generate_content_stream(
+            contents=prompt, config=config
+        ):
+            yield chunk
+
+    async def generate_content_stream(
+        self,
+        contents: Any,
+        config: Optional[types.GenerateContentConfig] = None,
+    ) -> AsyncIterator[str]:
+        """Stream text deltas for arbitrary ``contents`` (text or multimodal).
+
+        Used by both the text and vision agents. ``contents`` is passed straight
+        through to the SDK (a string, or a list of ``types.Part`` for image +
+        text). Yields the ``.text`` of each streamed chunk (skipping empty ones).
+        """
+        logger.debug("Opening Gemini stream: model=%s", self.model)
+
+        def _open_stream():
+            return self.client.models.generate_content_stream(
+                model=self.model,
+                contents=contents,
+                config=config,
+            )
+
+        stream = await asyncio.to_thread(_open_stream)
+        iterator = iter(stream)
+
+        while True:
+            chunk = await asyncio.to_thread(_next_or_done, iterator)
+            if chunk is _STREAM_DONE:
+                break
+            text = getattr(chunk, "text", None)
+            if text:
+                yield text
 
     async def generate_structured(
         self,

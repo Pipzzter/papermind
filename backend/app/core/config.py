@@ -147,6 +147,22 @@ class Settings:
         default_factory=lambda: int(_env_optional("EMBEDDING_DIMENSION") or "1024")
     )
 
+    # Ingestion limits & concurrency
+    # Max PDF upload size in megabytes; enforced while streaming to disk so an
+    # oversize file is rejected without being fully buffered.
+    max_upload_size_mb: int = field(
+        default_factory=lambda: _env_optional_int("MAX_UPLOAD_SIZE_MB") or 50
+    )
+    # Max page count accepted, checked after the PDF is opened with PyMuPDF.
+    max_pdf_pages: int = field(
+        default_factory=lambda: _env_optional_int("MAX_PDF_PAGES") or 300
+    )
+    # Number of concurrent Gemini vision page-extraction calls per document
+    # (bounded by an asyncio.Semaphore in the ingestion pipeline).
+    ingestion_concurrency: int = field(
+        default_factory=lambda: _env_optional_int("INGESTION_CONCURRENCY") or 4
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:

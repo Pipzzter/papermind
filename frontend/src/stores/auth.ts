@@ -12,12 +12,45 @@ import { authApi, usersApi } from '@/api/services'
 import { getToken, setToken, clearToken, ApiError } from '@/api/client'
 import type { User } from '@/types'
 
+/**
+ * Decode a JWT's `exp` (seconds since epoch) without verifying the signature —
+ * we only use it to proactively drop an obviously-expired token client-side so
+ * the route guard doesn't let the user in only to bounce on the first 401.
+ * Returns null when the token is malformed or has no numeric `exp`.
+ */
+function jwtExpMs(token: string): number | null {
+  try {
+    const payload = token.split('.')[1]
+    if (!payload) return null
+    // base64url -> base64, then decode + JSON parse.
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
+    const data = JSON.parse(json) as { exp?: number }
+    return typeof data.exp === 'number' ? data.exp * 1000 : null
+  } catch {
+    return null
+  }
+}
+
+/** True when the token carries an `exp` in the past. Unknown/absent exp => not expired. */
+function isTokenExpired(token: string): boolean {
+  const expMs = jwtExpMs(token)
+  return expMs !== null && expMs <= Date.now()
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(getToken())
   const user = ref<User | null>(null)
+  /**
+   * True when we hold a token but couldn't reach the server to load the user on
+   * bootstrap (network/5xx, NOT a 401). The header uses this to show a "retry"
+   * affordance instead of a bogus "?" avatar.
+   */
+  const sessionUnreachable = ref(false)
 
   const isAuthenticated = computed(() => !!token.value)
   const hasGeminiKey = computed(() => user.value?.has_gemini_key ?? false)
+  /** Whether the signed-in user is an administrator (gates global publish, etc.). */
+  const isAdmin = computed(() => user.value?.is_admin ?? false)
 
   function applyToken(newToken: string) {
     token.value = newToken
@@ -28,11 +61,13 @@ export const useAuthStore = defineStore('auth', () => {
   function logout() {
     token.value = null
     user.value = null
+    sessionUnreachable.value = false
     clearToken()
   }
 
   async function fetchMe(): Promise<void> {
     user.value = await usersApi.me()
+    sessionUnreachable.value = false
   }
 
   async function login(email: string, password: string): Promise<void> {
@@ -55,20 +90,35 @@ export const useAuthStore = defineStore('auth', () => {
     await fetchMe()
   }
 
+  /** Retry loading the user after a "server unreachable" bootstrap failure. */
+  async function retrySession(): Promise<void> {
+    sessionUnreachable.value = false
+    await bootstrap()
+  }
+
   /**
-   * Called once on app start. If a token is present, load the user. A 401 (or
-   * any auth failure) means the token is stale -> log out.
+   * Called once on app start. If a token is present, load the user.
+   * - An expired token (checked client-side via its `exp`) is dropped up front
+   *   so the route guard never passes on a dead token.
+   * - A 401 (or any auth failure) means the token is stale -> log out.
+   * - A network/5xx failure keeps the token but flags the session as
+   *   "unreachable" so the UI can show a retry state instead of a bogus "?".
    */
   async function bootstrap(): Promise<void> {
     if (!token.value) return
+    if (isTokenExpired(token.value)) {
+      logout()
+      return
+    }
     try {
       await fetchMe()
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         logout()
       } else {
-        // Network/other error: keep the token but leave user null; the next
+        // Network/other error: keep the token but flag unreachable; the next
         // protected request will re-validate. Don't trap the user offline.
+        sessionUnreachable.value = true
         console.error('Failed to restore session:', e)
       }
     }
@@ -77,12 +127,15 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     token,
     user,
+    sessionUnreachable,
     isAuthenticated,
     hasGeminiKey,
+    isAdmin,
     login,
     register,
     logout,
     fetchMe,
     bootstrap,
+    retrySession,
   }
 })

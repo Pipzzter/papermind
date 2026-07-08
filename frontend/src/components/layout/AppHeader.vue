@@ -2,6 +2,7 @@
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { userInitial as computeUserInitial } from '@/utils/userInitial'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 
@@ -10,11 +11,7 @@ const router = useRouter()
 
 const menuOpen = ref(false)
 
-const userInitial = computed(() => {
-  const u = auth.user
-  if (!u) return '?'
-  return (u.full_name || u.email).charAt(0).toUpperCase()
-})
+const userInitial = computed(() => computeUserInitial(auth.user))
 
 const userLabel = computed(() => auth.user?.full_name || auth.user?.email || '')
 

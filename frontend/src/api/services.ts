@@ -14,6 +14,7 @@ import type {
   DocumentInfo,
   DocumentListResponse,
   DocumentUploadResponse,
+  IngestionStatus,
   Folder,
   FolderListResponse,
   ChatRequest,
@@ -39,6 +40,25 @@ export const authApi = {
     return api.postUrlEncoded<AuthResponse>('/auth/token', {
       username: email,
       password,
+    })
+  },
+  /**
+   * Begin a password reset. ALWAYS resolves 200 with a generic message whether
+   * or not the email is registered (anti-enumeration) — the UI shows one success
+   * state regardless.
+   */
+  async forgotPassword(email: string): Promise<{ message: string }> {
+    return api.post<{ message: string }>('/auth/forgot-password', { email })
+  },
+  /**
+   * Complete a password reset with the token from the emailed link. Resolves 200
+   * on success; rejects with an ApiError on 400 (invalid/expired token) or 422
+   * (password fails the 8..128 policy).
+   */
+  async resetPassword(token: string, newPassword: string): Promise<{ message: string }> {
+    return api.post<{ message: string }>('/auth/reset-password', {
+      token,
+      new_password: newPassword,
     })
   },
 }
@@ -83,6 +103,13 @@ export const subjectsApi = {
   /** Unpublish an owned subject ("make private"). */
   async makePrivate(subjectId: number): Promise<Subject> {
     return api.patch<Subject>(`/subjects/${subjectId}`, { is_global: false })
+  },
+  /**
+   * Delete an owned subject (owner or admin). Cascades its documents, folders and
+   * conversations on the server. Returns 204.
+   */
+  async delete(subjectId: number): Promise<void> {
+    return api.delete<void>(`/subjects/${subjectId}`)
   },
   /** Subscribe ("add to my knowledge"). Returns 204. */
   async subscribe(subjectId: number): Promise<void> {
@@ -138,6 +165,20 @@ export const documentsApi = {
   },
   async delete(documentId: number): Promise<void> {
     return api.delete<void>(`/documents/${documentId}`)
+  },
+  /**
+   * Poll a document's ingestion progress. Callers poll every ~2s while the
+   * status is `pending`/`processing` and stop on `completed`/`failed`.
+   */
+  async getStatus(documentId: number): Promise<IngestionStatus> {
+    return api.get<IngestionStatus>(`/documents/${documentId}/status`)
+  },
+  /**
+   * Re-run ingestion for a document (owner or admin only). Allowed only from a
+   * terminal state; the document is reset to `pending` and re-enqueued (202).
+   */
+  async reingest(documentId: number): Promise<DocumentInfo> {
+    return api.post<DocumentInfo>(`/documents/${documentId}/reingest`)
   },
   /**
    * Fetch the PDF file as an authenticated object URL. The caller must revoke

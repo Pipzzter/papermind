@@ -44,6 +44,11 @@ type IconName =
   | 'chevron'
   | 'edit'
   | 'dots'
+  | 'download'
+  | 'external'
+  | 'refresh'
+  | 'move'
+  | 'clock'
 
 withDefaults(defineProps<{ name: IconName }>(), {})
 </script>
@@ -259,6 +264,37 @@ withDefaults(defineProps<{ name: IconName }>(), {})
       <circle cx="12" cy="5.5" r="1.2" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
       <circle cx="12" cy="18.5" r="1.2" fill="currentColor" stroke="none" />
+    </template>
+
+    <!-- download: tray with a down arrow -->
+    <template v-else-if="name === 'download'">
+      <path d="M12 4v10M8 10l4 4 4-4" />
+      <path d="M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16" />
+    </template>
+
+    <!-- external: open in a new tab -->
+    <template v-else-if="name === 'external'">
+      <path d="M14 4h6v6M20 4l-8 8" />
+      <path d="M18 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4.5" />
+    </template>
+
+    <!-- refresh: circular retry arrows -->
+    <template v-else-if="name === 'refresh'">
+      <path d="M4.5 9a7.5 7.5 0 0 1 12.9-2.6L20 9" />
+      <path d="M19.5 15a7.5 7.5 0 0 1-12.9 2.6L4 15" />
+      <path d="M20 5v4h-4M4 19v-4h4" />
+    </template>
+
+    <!-- move: four-way arrows -->
+    <template v-else-if="name === 'move'">
+      <path d="M12 3v18M3 12h18" />
+      <path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
+    </template>
+
+    <!-- clock: pending/queued -->
+    <template v-else-if="name === 'clock'">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
     </template>
   </svg>
 </template>

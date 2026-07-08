@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { subjectsApi, usersApi } from '@/api/services'
+import { userInitial as computeUserInitial } from '@/utils/userInitial'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
@@ -13,6 +14,7 @@ const auth = useAuthStore()
 // --- Subjects (owned) ---
 const subjects = ref<Subject[]>([])
 const subjectsLoading = ref(true)
+const subjectsError = ref('')
 const ownedSubjects = computed(() => subjects.value.filter((s) => s.is_owner))
 const showNewSubject = ref(false)
 
@@ -25,11 +27,14 @@ const keyError = ref('')
 
 async function loadSubjects() {
   subjectsLoading.value = true
+  subjectsError.value = ''
   try {
     const res = await subjectsApi.list()
     subjects.value = res.subjects
   } catch (e) {
     console.error('Failed to load subjects:', e)
+    subjectsError.value =
+      e instanceof Error ? e.message : 'Could not load your subjects. Please try again.'
   } finally {
     subjectsLoading.value = false
   }
@@ -84,11 +89,7 @@ function onSubjectCreated(subject: Subject) {
   showNewSubject.value = false
 }
 
-const userInitial = computed(() => {
-  const u = auth.user
-  if (!u) return '?'
-  return (u.full_name || u.email).charAt(0).toUpperCase()
-})
+const userInitial = computed(() => computeUserInitial(auth.user))
 </script>
 
 <template>
@@ -210,6 +211,20 @@ const userInitial = computed(() => {
         <div class="mt-5">
           <div v-if="subjectsLoading" class="space-y-2">
             <div v-for="n in 3" :key="n" class="h-14 animate-pulse rounded-xl2 border border-line bg-surface/60" />
+          </div>
+
+          <!-- Load failure: visible error + retry (was console.error-only). -->
+          <div
+            v-else-if="subjectsError"
+            class="flex flex-col items-center rounded-xl2 border border-danger/40 bg-danger/10 px-6 py-8 text-center"
+          >
+            <AppIcon name="alert" class="h-6 w-6 text-danger" />
+            <p class="mt-2 text-sm font-medium text-danger">Couldn't load your subjects</p>
+            <p class="mt-1 max-w-sm text-xs text-ink-muted">{{ subjectsError }}</p>
+            <button type="button" class="btn-ghost mt-4 px-4 py-2 text-sm" @click="loadSubjects">
+              <AppIcon name="spinner" class="h-4 w-4" />
+              Try again
+            </button>
           </div>
 
           <div

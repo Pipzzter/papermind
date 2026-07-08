@@ -262,6 +262,36 @@
     cursor: not-allowed;
   }
 
+  /* Destructive button: for confirming irreversible actions (delete). */
+  .btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(120deg, #e11d48, var(--color-danger));
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-xl2);
+    box-shadow: var(--shadow-soft);
+    transition:
+      transform 0.18s ease,
+      box-shadow 0.25s ease,
+      filter 0.2s ease;
+  }
+  .btn-danger:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.06);
+  }
+  .btn-danger:active:not(:disabled) {
+    transform: translateY(0);
+    filter: brightness(0.97);
+  }
+  .btn-danger:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
   /* Surface card */
   .card {
     background: linear-gradient(

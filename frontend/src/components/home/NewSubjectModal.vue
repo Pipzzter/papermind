@@ -5,15 +5,19 @@
  */
 import { ref, watch } from 'vue'
 import { subjectsApi } from '@/api/services'
+import { useAuthStore } from '@/stores/auth'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
 import FormField from '@/components/ui/FormField.vue'
+import AppModal from '@/components/ui/AppModal.vue'
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'created', subject: Subject): void
 }>()
+
+const auth = useAuthStore()
 
 const name = ref('')
 const slug = ref('')
@@ -67,101 +71,81 @@ async function onSubmit() {
 </script>
 
 <template>
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="new-subject-title"
+  <AppModal
+    title="New subject"
+    description="Create a subject to organise your materials."
+    @close="emit('close')"
   >
-    <!-- Backdrop -->
-    <div
-      class="absolute inset-0 bg-canvas/80 backdrop-blur-sm animate-fade-in"
-      @click="emit('close')"
-    />
+    <form class="space-y-4" @submit.prevent="onSubmit">
+      <AlertBanner v-if="error" :message="error" />
 
-    <!-- Dialog -->
-    <div class="card relative w-full max-w-lg animate-fade-up p-6 sm:p-7">
-      <div class="mb-5 flex items-start justify-between gap-4">
-        <div>
-          <h2 id="new-subject-title" class="text-lg font-semibold text-ink">New subject</h2>
-          <p class="mt-1 text-sm text-ink-muted">Create a subject to organise your materials.</p>
-        </div>
-        <button
-          type="button"
-          class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
-          aria-label="Close"
-          @click="emit('close')"
+      <FormField
+        id="subject-name"
+        v-model="name"
+        label="Name"
+        placeholder="e.g. Linear Algebra"
+        icon="book"
+        required
+      />
+
+      <FormField
+        id="subject-slug"
+        :model-value="slug"
+        label="URL slug"
+        placeholder="linear-algebra"
+        hint="Used in the address bar. Auto-filled from the name."
+        required
+        @update:model-value="onSlugInput"
+      />
+
+      <FormField
+        id="subject-description"
+        v-model="description"
+        label="Description"
+        placeholder="Optional short description"
+      />
+
+      <!-- is_global toggle — admins only (only admins may publish globally). -->
+      <label
+        v-if="auth.isAdmin"
+        class="flex cursor-pointer items-start gap-3 rounded-xl2 border border-line bg-surface-soft/60 px-3.5 py-3 transition-colors hover:border-line-strong"
+      >
+        <input v-model="isGlobal" type="checkbox" class="sr-only" />
+        <span
+          class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
+          :class="isGlobal ? 'border-accent accent-gradient text-white' : 'border-line bg-surface'"
         >
-          <AppIcon name="close" class="h-4 w-4" />
-        </button>
-      </div>
-
-      <form class="space-y-4" @submit.prevent="onSubmit">
-        <AlertBanner v-if="error" :message="error" />
-
-        <FormField
-          id="subject-name"
-          v-model="name"
-          label="Name"
-          placeholder="e.g. Linear Algebra"
-          icon="book"
-          required
-        />
-
-        <FormField
-          id="subject-slug"
-          :model-value="slug"
-          label="URL slug"
-          placeholder="linear-algebra"
-          hint="Used in the address bar. Auto-filled from the name."
-          required
-          @update:model-value="onSlugInput"
-        />
-
-        <FormField
-          id="subject-description"
-          v-model="description"
-          label="Description"
-          placeholder="Optional short description"
-        />
-
-        <!-- is_global toggle -->
-        <label
-          class="flex cursor-pointer items-start gap-3 rounded-xl2 border border-line bg-surface-soft/60 px-3.5 py-3 transition-colors hover:border-line-strong"
-        >
-          <input v-model="isGlobal" type="checkbox" class="sr-only" />
-          <span
-            class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
-            :class="isGlobal ? 'border-accent accent-gradient text-white' : 'border-line bg-surface'"
-          >
-            <AppIcon v-if="isGlobal" name="check" class="h-3.5 w-3.5" />
+          <AppIcon v-if="isGlobal" name="check" class="h-3.5 w-3.5" />
+        </span>
+        <span class="min-w-0">
+          <span class="flex items-center gap-1.5 text-sm font-medium text-ink">
+            <AppIcon name="globe" class="h-4 w-4 text-accent-soft" />
+            Make visible to everyone
           </span>
-          <span class="min-w-0">
-            <span class="flex items-center gap-1.5 text-sm font-medium text-ink">
-              <AppIcon name="globe" class="h-4 w-4 text-accent-soft" />
-              Make visible to everyone
-            </span>
-            <span class="mt-0.5 block text-xs text-ink-muted">
-              Global subjects appear for all users. Leave off to keep it private and shared only
-              with members you add.
-            </span>
+          <span class="mt-0.5 block text-xs text-ink-muted">
+            Global subjects appear for all users. Leave off to keep it private and shared only
+            with members you add.
           </span>
-        </label>
+        </span>
+      </label>
 
-        <div class="flex justify-end gap-2.5 pt-1">
-          <button type="button" class="btn-ghost px-4 py-2.5 text-sm" @click="emit('close')">
-            Cancel
-          </button>
-          <button
-            type="submit"
-            class="btn-primary px-4 py-2.5 text-sm"
-            :disabled="submitting || !name.trim() || !slug.trim()"
-          >
-            <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
-            <span>{{ submitting ? 'Creating…' : 'Create subject' }}</span>
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
+      <!-- Submit lives in a hidden button so Enter submits; visible actions are in the footer. -->
+      <button type="submit" class="hidden" aria-hidden="true" tabindex="-1" />
+    </form>
+
+    <template #footer>
+      <button type="button" class="btn-ghost px-4 py-2.5 text-sm" @click="emit('close')">
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn-primary px-4 py-2.5 text-sm"
+        :disabled="submitting || !name.trim() || !slug.trim()"
+        @click="onSubmit"
+      >
+        <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
+        <span>{{ submitting ? 'Creating…' : 'Create subject' }}</span>
+      </button>
+    </template>
+  </AppModal>
 </template>

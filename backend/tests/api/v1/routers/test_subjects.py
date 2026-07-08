@@ -1,5 +1,6 @@
-"""Subject hardening: is_global is admin-only (create + PATCH), duplicate slug ->
-409, and DELETE cascades DB rows + removes the subject's on-disk files.
+"""Subject publishing + hardening: any owner may set is_global (create + PATCH)
+since the v2 pivot (DECISIONS D2), duplicate slug -> 409, and DELETE cascades DB
+rows + removes the subject's on-disk files.
 """
 
 import pytest
@@ -38,18 +39,20 @@ async def _user_id(session, email: str) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# is_global is admin-only
+# is_global is open to any owner (v2 pivot — DECISIONS D2)
 # --------------------------------------------------------------------------- #
 
 
-async def test_non_admin_cannot_create_global_subject(async_client: AsyncClient):
+async def test_non_admin_owner_can_create_global_subject(async_client: AsyncClient):
+    # v2 reversal: a non-admin may publish their own space to the community.
     token = await _register_and_token(async_client, "plebe@sub.com")
     resp = await async_client.post(
         "/api/v1/subjects/",
         json={"name": "G", "slug": "g1", "is_global": True},
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert resp.status_code == status.HTTP_403_FORBIDDEN
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    assert resp.json()["is_global"] is True
 
 
 async def test_non_admin_can_create_private_subject(async_client: AsyncClient):
@@ -77,7 +80,8 @@ async def test_admin_can_create_global_subject(
     assert resp.json()["is_global"] is True
 
 
-async def test_non_admin_cannot_patch_subject_global(async_client: AsyncClient):
+async def test_non_admin_owner_can_patch_subject_global(async_client: AsyncClient):
+    # v2 reversal: the owner may flip their own space public via PATCH.
     token = await _register_and_token(async_client, "plebe3@sub.com")
     headers = {"Authorization": f"Bearer {token}"}
     created = await async_client.post(
@@ -92,7 +96,8 @@ async def test_non_admin_cannot_patch_subject_global(async_client: AsyncClient):
         json={"is_global": True},
         headers=headers,
     )
-    assert resp.status_code == status.HTTP_403_FORBIDDEN
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert resp.json()["is_global"] is True
 
 
 async def test_patch_noop_global_is_allowed_for_non_admin(async_client: AsyncClient):

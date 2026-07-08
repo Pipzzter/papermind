@@ -1,9 +1,9 @@
 """Access-control matrix for ``app.services.access``.
 
 Exercises the owner / member / non-member / global / admin combinations across
-subjects, documents and folders against the real test database, and covers the
-``ensure_can_set_global`` admin gate used by subject create/update and (later)
-document upload.
+subjects, documents and folders against the real test database, and covers
+``ensure_can_set_global`` — which, since the v2 pivot (DECISIONS D2), lets any
+owner publish (no longer admin-gated).
 """
 
 import pytest
@@ -196,26 +196,26 @@ async def test_folder_subject_access_matrix(db_session):
 
 
 # --------------------------------------------------------------------------- #
-# ensure_can_set_global (admin gate)
+# ensure_can_set_global (open to any owner since the v2 pivot — DECISIONS D2)
 # --------------------------------------------------------------------------- #
 
 
 async def test_ensure_can_set_global_allows_admin(db_session):
     admin = await _make_user(db_session, "admin@x.com", is_admin=True)
-    # Should not raise.
+    # Admins retain their powers — publishing is still fine.
     access.ensure_can_set_global(admin, True)
 
 
-async def test_ensure_can_set_global_blocks_non_admin(db_session):
+async def test_ensure_can_set_global_allows_non_admin(db_session):
+    # v2 reversal: a non-admin owner may now publish their own content. The
+    # owner check lives in the callers, so this guard no longer raises.
     plebe = await _make_user(db_session, "plebe@x.com")
-    with pytest.raises(HTTPException) as exc:
-        access.ensure_can_set_global(plebe, True)
-    assert exc.value.status_code == 403
+    access.ensure_can_set_global(plebe, True)
 
 
 async def test_ensure_can_set_global_allows_non_admin_when_false(db_session):
     plebe = await _make_user(db_session, "plebe@x.com")
-    # Non-admins may always create/keep non-global content.
+    # Keeping content private is (and always was) allowed.
     access.ensure_can_set_global(plebe, False)
 
 

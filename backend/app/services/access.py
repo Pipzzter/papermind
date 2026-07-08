@@ -247,18 +247,19 @@ def require_user_gemini_key(user: User) -> str:
 
 
 def ensure_can_set_global(user: User, is_global: bool) -> None:
-    """Guard the ``is_global`` flag: only admins may publish content globally.
+    """Guard for publishing content to the community (``is_global=True``).
 
-    Raises 403 if a non-admin tries to set ``is_global=True`` (on subject
-    create/update or document upload). A falsy ``is_global`` is always allowed,
-    so ordinary users can still create/update private content freely.
+    As of the v2 pivot (DECISIONS D2), **any authenticated user may publish their
+    own space or document to the community** — the old admin-only gate blocked
+    the entire sharing premise and has been removed. Ownership is still enforced,
+    but by the *callers*: ``create_subject`` sets ``owner_id`` to the creator,
+    ``update_subject`` runs ``require_subject_owner`` first, and Session 3's
+    upload endpoint checks upload access before honoring an ``is_global`` flag.
+    So there is nothing left to reject here; the function is retained as a no-op
+    (keeping its call sites and signature stable) and as the single, documented
+    place to reintroduce moderation/rate-limits on publishing later.
 
-    Session 3's upload endpoint MUST call this before honoring an ``is_global``
-    upload flag (it is told to use ``access.py`` helpers for authorization);
-    Session 6 should verify that wiring.
+    ``user`` and ``is_global`` are accepted unchanged for call-site compatibility.
     """
-    if is_global and not getattr(user, "is_admin", False):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only administrators can publish global content",
-        )
+    # Intentional no-op: publishing is open to all owners (see docstring).
+    _ = (user, is_global)

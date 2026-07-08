@@ -260,7 +260,7 @@ async def test_upload_without_gemini_key_403(
 
 
 @pytest.mark.asyncio
-async def test_upload_is_global_forbidden_for_non_admin(
+async def test_upload_is_global_allowed_for_non_admin_owner(
     api_client, db_session, fake_queue, upload_dir
 ):
     _, subject, headers = await _make_user_and_subject(db_session)
@@ -274,9 +274,12 @@ async def test_upload_is_global_forbidden_for_non_admin(
         headers=headers,
     )
 
-    # Only admins may set is_global (access.ensure_can_set_global).
-    assert resp.status_code == 403
-    assert fake_queue.enqueued == []
+    # v2 pivot (DECISIONS D2): any owner may publish their own document —
+    # ensure_can_set_global no longer gates on admin. (Session 3 later refines
+    # this so is_global is only honored inside a public space.)
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["is_global"] is True
+    assert len(fake_queue.enqueued) == 1
 
 
 @pytest.mark.asyncio

@@ -110,6 +110,34 @@ async def test_set_gemini_key_rejects_invalid_key(
     assert me_resp.json()["has_gemini_key"] is False
 
 
+async def test_reveal_gemini_key_roundtrips_plaintext(async_client: AsyncClient):
+    """GET /users/me/gemini-key returns the decrypted key its owner stored."""
+    token = await _register_and_token(async_client, "reveal@example.com", "secretpw")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # No key set yet -> null.
+    empty = await async_client.get("/api/v1/users/me/gemini-key", headers=headers)
+    assert empty.status_code == status.HTTP_200_OK
+    assert empty.json() == {"api_key": None}
+
+    # Store a key (validation stubbed suite-wide), then reveal it verbatim.
+    set_resp = await async_client.put(
+        "/api/v1/users/me/gemini-key",
+        json={"api_key": "sk-reveal-xyz-123"},
+        headers=headers,
+    )
+    assert set_resp.status_code == status.HTTP_200_OK
+
+    reveal = await async_client.get("/api/v1/users/me/gemini-key", headers=headers)
+    assert reveal.status_code == status.HTTP_200_OK
+    assert reveal.json() == {"api_key": "sk-reveal-xyz-123"}
+
+
+async def test_reveal_gemini_key_requires_auth(async_client: AsyncClient):
+    resp = await async_client.get("/api/v1/users/me/gemini-key")
+    assert resp.status_code == status.HTTP_401_UNAUTHORIZED
+
+
 async def test_list_users_requires_auth(async_client: AsyncClient):
     resp = await async_client.get("/api/v1/users/")
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED

@@ -11,10 +11,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentAdmin, CurrentUser
-from app.core.security import encrypt_secret
+from app.core.security import decrypt_secret, encrypt_secret
 from app.db.session import get_session
 from app.models.user import User
 from app.schemas.user import (
+    GeminiKeyReveal,
     GeminiKeyStatus,
     GeminiKeyUpdate,
     UserProfile,
@@ -89,6 +90,22 @@ async def set_gemini_key(
     await session.commit()
     logger.info("Stored Gemini key for user_id=%s", user.id)
     return GeminiKeyStatus(has_gemini_key=True)
+
+
+@router.get("/me/gemini-key", response_model=GeminiKeyReveal)
+async def reveal_gemini_key(user: CurrentUser) -> GeminiKeyReveal:
+    """Return the caller's own Gemini API key in plaintext (owner-only reveal).
+
+    The key is stored under a reversible Fernet cipher, so its owner can reveal
+    it on demand over this authenticated channel (DECISIONS D5) — the settings
+    page uses this for the show/hide eye toggle. Returns ``null`` when no key is
+    set, or when a rotated ENCRYPTION_KEY made the stored value undecryptable
+    (``decrypt_secret`` returns None rather than raising). The plaintext is
+    NEVER logged.
+    """
+    encrypted = user.gemini_api_key_encrypted
+    api_key = decrypt_secret(encrypted) if encrypted else None
+    return GeminiKeyReveal(api_key=api_key)
 
 
 @router.delete("/me/gemini-key", status_code=status.HTTP_204_NO_CONTENT)

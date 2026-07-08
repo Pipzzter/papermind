@@ -3,19 +3,25 @@ import { ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/api/client'
+import { useToast } from '@/composables/useToast'
 import AuthShell from '@/components/auth/AuthShell.vue'
 import FormField from '@/components/ui/FormField.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import GoogleSignInButton from '@/components/auth/GoogleSignInButton.vue'
 
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const toast = useToast()
 
 const email = ref('')
 const password = ref('')
 const error = ref('')
 const submitting = ref(false)
+
+// Only show the "or" divider + Google button when Google sign-in is configured.
+const googleEnabled = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim().length > 0
 
 function redirectTarget(): string {
   const r = route.query.redirect
@@ -39,6 +45,27 @@ async function onSubmit() {
   } finally {
     submitting.value = false
   }
+}
+
+/** Exchange the Google credential for a session, then run the same redirect. */
+async function onGoogleCredential(credential: string) {
+  error.value = ''
+  try {
+    await auth.loginWithGoogle(credential)
+    router.replace(redirectTarget())
+  } catch (e) {
+    const msg =
+      e instanceof ApiError
+        ? e.status === 401
+          ? 'Google sign-in failed. Please try again.'
+          : e.message
+        : 'Something went wrong signing in with Google.'
+    toast.error(msg)
+  }
+}
+
+function onGoogleError(message: string) {
+  toast.error(message)
 }
 </script>
 
@@ -87,6 +114,16 @@ async function onSubmit() {
         <span>{{ submitting ? 'Signing in…' : 'Sign in' }}</span>
       </button>
     </form>
+
+    <!-- Google sign-in (only when VITE_GOOGLE_CLIENT_ID is configured). -->
+    <template v-if="googleEnabled">
+      <div class="my-5 flex items-center gap-3 text-xs text-ink-muted" aria-hidden="true">
+        <span class="h-px flex-1 bg-line"></span>
+        or
+        <span class="h-px flex-1 bg-line"></span>
+      </div>
+      <GoogleSignInButton @credential="onGoogleCredential" @error="onGoogleError" />
+    </template>
 
     <template #footer>
       Don't have an account?

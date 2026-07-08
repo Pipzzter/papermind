@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from app.core.config import get_settings
@@ -8,7 +9,7 @@ from app.core.ratelimit import (
     limiter,
 )
 from app.db.session import get_session
-from app.schemas.auth import Token
+from app.schemas.auth import GoogleAuthRequest, Token
 from app.schemas.user import (
     ForgotPasswordRequest,
     MessageResponse,
@@ -17,8 +18,11 @@ from app.schemas.user import (
 )
 from app.services.auth import AuthService
 from app.services.email import send_password_reset_email
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -57,6 +61,66 @@ async def login_for_access_token(
     auth_service = AuthService(session)
     logger.debug("Authenticating user %s", form_data.username)
     user = await auth_service.authenticate_user(form_data.username, form_data.password)
+    return auth_service.generate_token(user.id)
+
+
+@router.post("/google", response_model=Token)
+@limiter.limit(LOGIN_RATE_LIMIT)
+async def login_with_google(
+    request: Request,
+    payload: GoogleAuthRequest,
+    session: AsyncSession = Depends(get_session),
+) -> Token:
+    """Sign in (or sign up) with a Google Identity Services ID token.
+
+    The frontend obtains a Google ID token via the "Sign in with Google" button
+    and POSTs it here as ``credential``. We verify it against ``GOOGLE_CLIENT_ID``
+    (signature + audience), require a verified email, then resolve/link/create
+    the app user (DECISIONS D3) and return our own app JWT — identical in shape
+    to password login, so the frontend reuses the same post-login path.
+
+    - ``503`` when ``GOOGLE_CLIENT_ID`` is not configured (Google sign-in off).
+    - ``401`` for an invalid/unverifiable credential or an unverified email.
+    """
+    # ``request`` is required by slowapi for the per-IP (shared login) limit.
+    settings = get_settings()
+    if not settings.google_client_id:
+        logger.warning("POST /auth/google called but GOOGLE_CLIENT_ID is unset")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is not configured",
+        )
+
+    try:
+        # verify_oauth2_token does blocking network I/O (fetches Google's certs),
+        # so run it off the event loop. It raises ValueError on any verification
+        # failure (bad signature, wrong audience, expired token).
+        idinfo = await asyncio.to_thread(
+            id_token.verify_oauth2_token,
+            payload.credential,
+            google_requests.Request(),
+            settings.google_client_id,
+        )
+    except (ValueError, GoogleAuthError) as exc:
+        logger.warning("Rejected Google credential: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google credential",
+        ) from exc
+
+    # Trust an email only if Google asserts it is verified (linking-by-email
+    # safety, per D3). Also require the identifying claims to be present.
+    if not idinfo.get("email_verified") or not idinfo.get("email") or not idinfo.get(
+        "sub"
+    ):
+        logger.warning("Google credential missing verified email/sub")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google credential",
+        )
+
+    auth_service = AuthService(session)
+    user = await auth_service.authenticate_google_user(idinfo)
     return auth_service.generate_token(user.id)
 
 

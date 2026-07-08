@@ -25,6 +25,37 @@ const keyRemoving = ref(false)
 const keyMessage = ref('')
 const keyError = ref('')
 
+// --- Gemini key reveal (eye toggle, DECISIONS D5) ---
+// The stored key is encrypted with a reversible cipher, so its owner can reveal
+// it on demand. We fetch lazily on each reveal and drop the plaintext from page
+// state on hide (never held longer than needed). `null` = hidden.
+const revealedKey = ref<string | null>(null)
+const keyRevealing = ref(false)
+
+async function toggleReveal() {
+  if (keyRevealing.value) return
+  // Hide: forget the plaintext.
+  if (revealedKey.value !== null) {
+    revealedKey.value = null
+    return
+  }
+  // Reveal: refetch the plaintext fresh each time.
+  keyRevealing.value = true
+  keyError.value = ''
+  try {
+    const res = await usersApi.getGeminiKey()
+    if (res.api_key) {
+      revealedKey.value = res.api_key
+    } else {
+      keyError.value = 'This key can no longer be revealed. Please re-enter it.'
+    }
+  } catch (e) {
+    keyError.value = e instanceof Error ? e.message : 'Failed to reveal key.'
+  } finally {
+    keyRevealing.value = false
+  }
+}
+
 async function loadSubjects() {
   subjectsLoading.value = true
   subjectsError.value = ''
@@ -60,6 +91,7 @@ async function saveKey() {
     await usersApi.setGeminiKey(key)
     await auth.fetchMe()
     geminiKey.value = ''
+    revealedKey.value = null
     keyMessage.value = 'Gemini API key saved.'
   } catch (e) {
     keyError.value = e instanceof Error ? e.message : 'Failed to save key.'
@@ -69,6 +101,8 @@ async function saveKey() {
 }
 
 async function removeKey() {
+  // FUTURE(S5): wrap this in a ConfirmModal (destructive-confirm) — Session 5
+  // owns the confirm dialog; not built here to avoid overlap.
   if (keyRemoving.value) return
   keyRemoving.value = true
   keyMessage.value = ''
@@ -76,6 +110,7 @@ async function removeKey() {
   try {
     await usersApi.removeGeminiKey()
     await auth.fetchMe()
+    revealedKey.value = null
     keyMessage.value = 'Gemini API key removed.'
   } catch (e) {
     keyError.value = e instanceof Error ? e.message : 'Failed to remove key.'
@@ -138,7 +173,8 @@ function onSubjectDeleted(subjectId: number) {
             </h2>
             <p class="mt-1.5 text-sm text-ink-muted">
               Chatting and uploading PDFs <strong class="text-ink-soft">require</strong> your own
-              Google Gemini API key. It is stored securely and never shown again.
+              Google Gemini API key. It is encrypted at rest and can be revealed to you here at
+              any time.
             </p>
           </div>
           <span
@@ -156,6 +192,42 @@ function onSubjectDeleted(subjectId: number) {
 
         <AlertBanner v-if="keyError" :message="keyError" class="mt-4" />
         <AlertBanner v-if="keyMessage" variant="success" :message="keyMessage" class="mt-4" />
+
+        <!-- Current key with a show/hide eye toggle (only when a key is stored).
+             Reveal fetches the plaintext lazily; hide drops it from view. -->
+        <div v-if="auth.hasGeminiKey" class="mt-4">
+          <label for="gemini-key-reveal" class="mb-1.5 block text-sm font-medium text-ink-soft">
+            Current key
+          </label>
+          <div class="relative">
+            <AppIcon
+              name="key"
+              class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+            />
+            <input
+              id="gemini-key-reveal"
+              type="text"
+              readonly
+              :value="revealedKey !== null ? revealedKey : '••••••••••••••••'"
+              :aria-label="revealedKey !== null ? 'Your Gemini API key' : 'Gemini API key (hidden)'"
+              class="w-full rounded-xl2 border border-line bg-surface-soft py-2.5 pl-9 pr-11 font-mono text-sm text-ink shadow-soft focus:border-accent focus:outline-none"
+            />
+            <button
+              type="button"
+              class="absolute right-2.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-ink-muted transition-colors hover:text-ink disabled:opacity-50"
+              :aria-label="revealedKey !== null ? 'Hide API key' : 'Reveal API key'"
+              :aria-pressed="revealedKey !== null"
+              :disabled="keyRevealing"
+              @click="toggleReveal"
+            >
+              <AppIcon
+                :name="keyRevealing ? 'spinner' : revealedKey !== null ? 'eye-off' : 'eye'"
+                class="h-4 w-4"
+                :class="keyRevealing ? 'animate-spin' : ''"
+              />
+            </button>
+          </div>
+        </div>
 
         <form class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center" @submit.prevent="saveKey">
           <div class="relative flex-1">

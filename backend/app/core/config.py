@@ -106,6 +106,13 @@ class Settings:
             e.lower() for e in _env_csv("ADMIN_EMAILS")
         )
     )
+    # Google Identity Services client id — the OAuth 2.0 Web client id used to
+    # verify "Sign in with Google" ID tokens (POST /auth/google) and rendered by
+    # the frontend GIS button. Optional: when blank, /auth/google returns 503 and
+    # the frontend hides the button, so the app runs with zero Google setup.
+    google_client_id: str = field(
+        default_factory=lambda: _env_optional("GOOGLE_CLIENT_ID") or ""
+    )
     # SMTP / email settings are optional — no outbound email is wired up yet, so
     # the app must boot without them configured.
     email_from: str | None = field(default_factory=lambda: _env_optional("EMAIL_FROM"))

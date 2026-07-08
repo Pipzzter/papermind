@@ -63,6 +63,19 @@ class GeminiKeyStatus(BaseModel):
     has_gemini_key: bool
 
 
+class GeminiKeyReveal(BaseModel):
+    """Response for GET /users/me/gemini-key (owner-only key reveal).
+
+    ``api_key`` is the decrypted plaintext of the caller's stored Gemini key, or
+    ``None`` when no key is set (or a rotated ENCRYPTION_KEY made it
+    undecryptable). See DECISIONS D5 — the key is stored under a reversible
+    Fernet cipher and may be revealed to its owner over the authenticated
+    channel.
+    """
+
+    api_key: Optional[str] = None
+
+
 class ForgotPasswordRequest(BaseModel):
     """Request body for POST /auth/forgot-password."""
 

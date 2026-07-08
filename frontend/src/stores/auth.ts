@@ -76,6 +76,18 @@ export const useAuthStore = defineStore('auth', () => {
     await fetchMe()
   }
 
+  /**
+   * Sign in with a Google ID-token credential (from the GIS button). Mirrors
+   * `login`: applies the returned app token and loads the user. On the backend
+   * this creates/links the account (see CONTRACTS C2) — callers treat success
+   * the same as a password login and run the same redirect.
+   */
+  async function loginWithGoogle(credential: string): Promise<void> {
+    const res = await authApi.google(credential)
+    applyToken(res.access_token)
+    await fetchMe()
+  }
+
   async function register(
     email: string,
     password: string,
@@ -132,6 +144,7 @@ export const useAuthStore = defineStore('auth', () => {
     hasGeminiKey,
     isAdmin,
     login,
+    loginWithGoogle,
     register,
     logout,
     fetchMe,

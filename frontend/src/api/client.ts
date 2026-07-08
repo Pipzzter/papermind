@@ -276,6 +276,27 @@ class ApiClient {
     const blob = await response.blob()
     return URL.createObjectURL(blob)
   }
+
+  /**
+   * Fetch a resource WITH the Authorization header and return its decoded text.
+   * Used by the document viewer to render markdown/plain-text documents (which
+   * cannot be loaded via a plain element that can't send the auth header).
+   */
+  async getText(path: string): Promise<string> {
+    const url = `${this.baseUrl}${path}`
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: this.authHeaders(),
+      },
+      DOWNLOAD_TIMEOUT_MS,
+    )
+    if (!response.ok) {
+      await this.throwError(response, 'Failed to load file')
+    }
+    return response.text()
+  }
 }
 
 export const api = new ApiClient(API_BASE_URL)

@@ -196,6 +196,65 @@ async def test_chat_requires_auth(async_client):
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
+async def test_chat_retrieval_scopes_docs_by_visibility(
+    async_client, db_session, stub_llm_stream, monkeypatch
+):
+    """Per-doc visibility (D2/C5) reaches the retriever candidate set.
+
+    A community non-member chatting a PUBLIC space retrieves ONLY its shared
+    (is_global) documents; the owner's retrieval is unrestricted (``None``).
+    """
+    from app.models.document import Document, IngestionStatus
+
+    # Owner (registration id=1) with a public space: one shared + one private doc.
+    owner_token = await _register(async_client, "own-scope@example.com")
+    await _set_key(async_client, owner_token)
+    subject = await _make_subject(
+        db_session, owner_id=1, is_global=True, slug="scope-subj"
+    )
+    shared = Document(
+        subject_id=subject.id, filename="shared.pdf", file_path="/tmp/s.pdf",
+        total_pages=1, owner_id=1, is_global=True, status=IngestionStatus.COMPLETED,
+    )
+    private = Document(
+        subject_id=subject.id, filename="private.pdf", file_path="/tmp/p.pdf",
+        total_pages=1, owner_id=1, is_global=False, status=IngestionStatus.COMPLETED,
+    )
+    db_session.add_all([shared, private])
+    await db_session.commit()
+    await db_session.refresh(shared)
+    await db_session.refresh(private)
+
+    captured: dict = {}
+
+    async def _capture_search(self, session, query, subject_id, *args, **kwargs):
+        captured["document_ids"] = kwargs.get("document_ids")
+        return []
+
+    monkeypatch.setattr(HybridRetriever, "search", _capture_search)
+
+    # A non-member community user (registration id=2) chats the public space.
+    browser_token = await _register(async_client, "browser-scope@example.com")
+    await _set_key(async_client, browser_token)
+    resp = await async_client.post(
+        "/api/v1/chat/",
+        json={"message": "explain", "subject_id": subject.id},
+        headers=_auth(browser_token),
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert captured["document_ids"] == [shared.id]
+
+    # The owner's retrieval is unrestricted (None => the whole subject).
+    captured.clear()
+    resp2 = await async_client.post(
+        "/api/v1/chat/",
+        json={"message": "explain", "subject_id": subject.id},
+        headers=_auth(owner_token),
+    )
+    assert resp2.status_code == status.HTTP_200_OK, resp2.text
+    assert captured["document_ids"] is None
+
+
 # --------------------------------------------------------------------------- #
 # IDOR — conversation ownership matrix
 # --------------------------------------------------------------------------- #

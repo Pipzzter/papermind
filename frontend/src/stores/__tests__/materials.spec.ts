@@ -29,6 +29,7 @@ function makeDoc(id: number, overrides: Partial<DocumentInfo> = {}): DocumentInf
     is_global: false,
     owner_id: 1,
     folder_id: null,
+    file_type: 'pdf',
     status: 'completed' as DocumentStatus,
     page_count: 3,
     pages_processed: 3,

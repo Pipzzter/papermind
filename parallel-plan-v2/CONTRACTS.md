@@ -106,14 +106,25 @@ Serving:
   only available for PDF documents" (viewer won't call it for other types).
 
 Retrieval visibility (Session 3, `backend/app/services/access.py` + retriever wiring):
-- New helper `visible_document_ids(session, subject, user) -> list[int]` (or a filter clause) that,
-  for a requesting user, includes a document when: `user is owner of the space` OR `doc.is_global`
-  OR `user is an explicit member`; and EXCLUDES `is_global=false` docs for non-members/non-owners of
-  a public space. `document_accessible` keeps its by-id rule but the LISTING (`list_documents`) and
-  the RAG retriever's candidate set must be filtered so a community member never sees/retrieves an
-  "Only me" doc in a public space. Wire this into `HybridRetriever.search(...)` (it already receives
-  `subject_id`; pass the allowed `document_ids` from the caller in `agent.py`).
+- New helper `visible_document_ids(session, subject, user_id) -> list[int] | None`. **DEVIATION
+  (Session 3, shipped):** takes `user_id: int | None` rather than a full `User` — the RAG agent
+  only carries the id and the owner/membership checks need nothing more. It returns `None` as a
+  sentinel meaning "unrestricted — every document is visible" (owner OR explicit member), else an
+  explicit id list: for a non-member/non-owner of a public space, ONLY `is_global=true` docs
+  (possibly `[]`). Returning `None` composes directly with the retriever (which reads `None` as
+  "whole subject").
+- `document_accessible` keeps its unchanged by-id rule; the LISTING (`list_documents`) and the RAG
+  retriever's candidate set are filtered so a community member never lists/retrieves an "Only me"
+  doc in a public space. Wired into `HybridRetriever.search(...)` by `agent.py`, which intersects
+  the folder scope with the visibility scope (`_intersect_scopes`) and passes the result as
+  `document_ids` (retriever itself unchanged).
 - `list_documents` (`GET /subjects/{id}/documents`) filters to visible docs for the requester.
+- **KNOWN RESIDUAL (for Session 6 security):** the direct-fetch path
+  `GET /documents/{id}/file` still uses `document_accessible`, which returns true for ANY doc in a
+  public space (its `subject_accessible` fallback is satisfied by `subject.is_global`). So a
+  non-member who knows an id could still fetch an "Only me" doc's raw bytes by id. This
+  matches the contract's explicit scope (enforce on LIST + RETRIEVAL, keep `document_accessible`),
+  but Session 6 should tighten the non-global-doc fallback to require actual ownership/membership.
 
 ## C6. Chat: global conversation list (Session 4; query only, no migration)
 

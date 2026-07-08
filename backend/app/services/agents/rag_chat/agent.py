@@ -23,11 +23,34 @@ from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.message import Message
 from app.schemas.chat import ChatRequest, ChatResponse, SourceReference
-from app.services.access import collect_folder_subtree_document_ids
+from app.services.access import (
+    collect_folder_subtree_document_ids,
+    get_subject_or_404,
+    visible_document_ids,
+)
 from app.services.agents.llm_client import GeminiClient
 from app.services.agents.rag_chat.retriever import HybridRetriever, RetrievalResult
 
 logger = logging.getLogger(__name__)
+
+
+def _intersect_scopes(
+    a: Optional[list[int]], b: Optional[list[int]]
+) -> Optional[list[int]]:
+    """Combine two optional document-id scopes into the retriever's candidate set.
+
+    ``None`` means "unrestricted". The retriever reads ``None`` as "whole
+    subject" and an empty list as "nothing in scope", so:
+    - both ``None``          -> ``None`` (whole subject)
+    - one ``None``, one list -> the list
+    - both lists             -> their intersection (possibly empty ``[]``)
+    """
+    if a is None:
+        return b
+    if b is None:
+        return a
+    allowed = set(b)
+    return [doc_id for doc_id in a if doc_id in allowed]
 
 SYSTEM_PROMPT = """You are a knowledgeable assistant. Answer the user's question using ONLY the provided source materials.
 
@@ -177,16 +200,24 @@ class RagChatAgent:
         await session.flush()
 
         # 3. Retrieve relevant chunks.
-        # If a folder_id is in play, restrict retrieval to documents in that
-        # folder's subtree (the folder + all descendant folders). subject_id
+        # Folder scope: if a folder_id is in play, restrict retrieval to documents
+        # in that folder's subtree (the folder + all descendant folders). subject_id
         # filtering is kept too (defense in depth). No folder_id => whole subject.
-        document_ids: Optional[list[int]] = None
+        folder_scope: Optional[list[int]] = None
         if request.folder_id is not None:
-            document_ids = await collect_folder_subtree_document_ids(
+            folder_scope = await collect_folder_subtree_document_ids(
                 session,
                 subject_id=request.subject_id,
                 folder_id=request.folder_id,
             )
+
+        # Visibility scope (DECISIONS D2 / CONTRACTS C5): a community member of a
+        # PUBLIC space must never retrieve another user's "Only me" (is_global=
+        # False) document. `None` = unrestricted (owner/member); else only these
+        # ids. Intersect with the folder scope before hitting the retriever.
+        subject = await get_subject_or_404(session, subject_id=request.subject_id)
+        visible_scope = await visible_document_ids(session, subject, user_id)
+        document_ids = _intersect_scopes(folder_scope, visible_scope)
 
         retrieval_results = await self.retriever.search(
             session,

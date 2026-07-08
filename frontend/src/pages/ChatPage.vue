@@ -19,7 +19,6 @@
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '@/api/client'
-import { useAuthStore } from '@/stores/auth'
 import { useMaterialsStore } from '@/stores/materials'
 import { useChatStore } from '@/stores/chat'
 import type { DocumentInfo, SourceReference } from '@/types'
@@ -28,11 +27,11 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import SubjectTree, { type SelectionContext } from '@/components/chat/SubjectTree.vue'
 import ConversationHistory from '@/components/chat/ConversationHistory.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
-import PdfViewerPane from '@/components/chat/PdfViewerPane.vue'
+import DocumentViewer from '@/components/chat/DocumentViewer.vue'
+import UploadModal from '@/components/chat/UploadModal.vue'
 import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
 
 const route = useRoute()
-const auth = useAuthStore()
 const materials = useMaterialsStore()
 const chat = useChatStore()
 
@@ -48,15 +47,19 @@ const viewingPage = ref(0)
 /** Id of the document currently open in the viewer (highlights it in the tree). */
 const activeDocumentId = computed(() => viewingDocument.value?.id ?? null)
 
-// --- Upload state (kept verbatim from the old ChatPage) ---
-const fileInput = ref<HTMLInputElement | null>(null)
-const uploading = ref(false)
-const uploadError = ref('')
-const uploadIsGlobal = ref(false)
-const uploadNeedsKey = ref(false)
+// --- Upload state: the UploadModal (Session 3) owns file selection, per-file
+// progress, the public/private visibility choice, and the 403 disambiguation.
+// ChatPage only tracks which space/folder the next upload targets + open state.
+const showUploadModal = ref(false)
 /** Subject + folder the next upload targets (folder null = subject root). */
 const uploadTargetSubjectId = ref<number | null>(null)
 const uploadTargetFolderId = ref<number | null>(null)
+/** The subject the upload targets (for the modal's title + visibility gating). */
+const uploadTargetSubject = computed(() =>
+  uploadTargetSubjectId.value !== null
+    ? (materials.subjects.find((s) => s.id === uploadTargetSubjectId.value) ?? null)
+    : null,
+)
 
 // New-subject modal
 const showNewSubject = ref(false)
@@ -244,73 +247,23 @@ function onTreeOpenDocument(payload: { subjectId: number; doc: DocumentInfo }) {
 }
 
 // ============================================================
-// Upload (delegated up from the tree; ChatPage owns the key banner)
+// Upload — open the self-contained UploadModal targeting a space/folder.
+// (Session 4 re-homes the launcher into an "Add material" CTA; the modal is
+// self-contained so it only needs mounting.)
 // ============================================================
 function onUploadInto(payload: { subjectId: number; folderId: number | null }) {
-  uploadError.value = ''
-  uploadNeedsKey.value = false
   uploadTargetSubjectId.value = payload.subjectId
   uploadTargetFolderId.value = payload.folderId
-  fileInput.value?.click()
+  // Warm the target subject's materials so uploaded docs land in a live cache
+  // entry and appear in the tree immediately.
+  materials.ensureMaterials(payload.subjectId)
+  showUploadModal.value = true
 }
 
-/** Progress label while a batch of uploads is in flight (e.g. "Uploading 2/3…"). */
-const uploadProgress = ref('')
-
-async function onFileSelected(e: Event) {
-  const input = e.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  // Reset the input so selecting the same file again re-triggers change.
-  input.value = ''
-  const subjectId = uploadTargetSubjectId.value
-  const folderId = uploadTargetFolderId.value
-  if (files.length === 0 || subjectId === null || uploading.value) return
-
-  // Split PDFs from anything else up front; only PDFs are uploaded.
-  const pdfs = files.filter((f) => f.name.toLowerCase().endsWith('.pdf'))
-  const skipped = files.length - pdfs.length
-  if (pdfs.length === 0) {
-    uploadError.value =
-      files.length === 1 ? 'Please choose a PDF file.' : 'None of the selected files are PDFs.'
-    uploadTargetSubjectId.value = null
-    uploadTargetFolderId.value = null
-    return
-  }
-
-  uploading.value = true
-  uploadError.value = ''
-  uploadNeedsKey.value = false
-  const failures: string[] = []
-  try {
-    // Sequential uploads: each returns a `pending` document that's tracked
-    // independently via the store's status polling.
-    for (let i = 0; i < pdfs.length; i++) {
-      uploadProgress.value = pdfs.length > 1 ? `Uploading ${i + 1}/${pdfs.length}…` : 'Uploading…'
-      try {
-        await materials.uploadDocument(subjectId, pdfs[i]!, uploadIsGlobal.value, folderId)
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 403) {
-          // Missing Gemini key: stop the batch — the rest would fail identically.
-          uploadNeedsKey.value = true
-          break
-        }
-        failures.push(`${pdfs[i]!.name}: ${err instanceof Error ? err.message : 'upload failed'}`)
-      }
-    }
-    if (failures.length > 0) {
-      uploadError.value =
-        failures.length === 1
-          ? failures[0]!
-          : `${failures.length} uploads failed:\n${failures.join('\n')}`
-    } else if (skipped > 0) {
-      uploadError.value = `Skipped ${skipped} non-PDF file${skipped === 1 ? '' : 's'}.`
-    }
-  } finally {
-    uploading.value = false
-    uploadProgress.value = ''
-    uploadTargetSubjectId.value = null
-    uploadTargetFolderId.value = null
-  }
+function closeUploadModal() {
+  showUploadModal.value = false
+  uploadTargetSubjectId.value = null
+  uploadTargetFolderId.value = null
 }
 
 // ============================================================
@@ -493,18 +446,8 @@ function onHistoryOpen() {
 
       <!-- ---------------- Right: Source panel ---------------- -->
       <div class="flex flex-col bg-canvas-soft/40" :style="{ width: sourceWidth }">
-        <!-- Hidden file input shared by all upload entry points (multi-select) -->
-        <input
-          ref="fileInput"
-          type="file"
-          accept="application/pdf,.pdf"
-          multiple
-          class="hidden"
-          @change="onFileSelected"
-        />
-
-        <!-- PDF Viewer (extracted verbatim into its own pane) -->
-        <PdfViewerPane
+        <!-- Multi-format viewer (pdf / image / markdown / text by file_type) -->
+        <DocumentViewer
           v-if="viewingDocument"
           :document="viewingDocument"
           v-model:page="viewingPage"
@@ -524,99 +467,8 @@ function onHistoryOpen() {
             @new-chat="chatPanelRef?.scrollToBottom()"
           />
 
-          <!-- is_global upload toggle + status -->
-          <div class="shrink-0 border-b border-line bg-canvas-soft/40 px-3 py-2.5">
-            <label class="flex cursor-pointer items-center gap-2 text-xs text-ink-muted">
-              <input
-                v-model="uploadIsGlobal"
-                type="checkbox"
-                :disabled="uploading"
-                class="sr-only"
-              />
-              <span
-                class="grid h-4 w-4 shrink-0 place-items-center rounded border transition-colors"
-                :class="
-                  uploadIsGlobal
-                    ? 'border-accent accent-gradient text-white'
-                    : 'border-line bg-surface'
-                "
-              >
-                <AppIcon v-if="uploadIsGlobal" name="check" class="h-3 w-3" />
-              </span>
-              <span class="inline-flex items-center gap-1">
-                <AppIcon name="globe" class="h-3.5 w-3.5" />
-                New uploads visible to everyone
-              </span>
-            </label>
-
-            <!-- Proactive hint: no Gemini key yet, so uploads will fail. -->
-            <div
-              v-if="!auth.hasGeminiKey && !uploadNeedsKey"
-              class="mt-2 flex items-center gap-1.5 text-xs text-ink-muted"
-            >
-              <AppIcon name="key" class="h-3.5 w-3.5 shrink-0 text-accent-soft" />
-              <span class="min-w-0 flex-1">
-                A Gemini API key is needed to upload.
-                <RouterLink
-                  to="/profile"
-                  class="font-medium text-accent-soft underline underline-offset-2 hover:text-accent-ink"
-                >
-                  Add yours
-                </RouterLink>
-              </span>
-            </div>
-
-            <p v-if="uploading" class="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
-              <AppIcon name="spinner" class="h-3.5 w-3.5 animate-spin text-accent-soft" />
-              {{ uploadProgress || 'Uploading…' }}
-            </p>
-            <p v-else class="mt-2 flex items-start gap-1.5 text-xs text-ink-faint">
-              <AppIcon name="sparkles" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-soft" />
-              Processing runs in the background — you can keep working while documents index.
-            </p>
-
-            <!-- Missing Gemini key (403): prominent, actionable banner. -->
-            <div
-              v-if="uploadNeedsKey"
-              class="mt-2.5 rounded-lg border border-accent/50 bg-accent/10 px-3 py-2.5 text-xs text-accent-ink"
-            >
-              <div class="flex items-start gap-2">
-                <AppIcon name="key" class="mt-0.5 h-4 w-4 shrink-0" />
-                <div class="min-w-0 flex-1">
-                  <p class="font-semibold text-ink">Gemini API key required</p>
-                  <p class="mt-0.5 text-accent-ink/90">
-                    Uploading and processing PDFs needs a Gemini API key on your profile.
-                  </p>
-                </div>
-              </div>
-              <RouterLink
-                to="/profile"
-                class="btn-primary mt-2.5 w-full justify-center px-3 py-2 text-xs"
-              >
-                <AppIcon name="key" class="h-3.5 w-3.5" />
-                Add your Gemini key
-              </RouterLink>
-            </div>
-
-            <!-- Upload error (may list multiple failures across a batch) -->
-            <div
-              v-else-if="uploadError"
-              class="mt-2.5 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
-            >
-              <AppIcon name="alert" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span class="min-w-0 flex-1 whitespace-pre-line">{{ uploadError }}</span>
-              <button
-                type="button"
-                class="shrink-0 font-medium underline underline-offset-2"
-                aria-label="Dismiss upload error"
-                @click="uploadError = ''"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-
-          <!-- The multi-subject tree -->
+          <!-- The multi-subject tree (upload entry points live here; each opens
+               the UploadModal, which owns visibility + per-file progress) -->
           <SubjectTree
             :selected="selectedContext"
             :active-document-id="activeDocumentId"
@@ -636,6 +488,18 @@ function onHistoryOpen() {
       v-if="showNewSubject"
       @close="showNewSubject = false"
       @created="(subject) => onNewSubjectCreated(subject.id)"
+    />
+
+    <!-- Multi-format upload dialog. The public/private visibility choice appears
+         only when the target space is public (DECISIONS D2); the modal owns
+         per-file progress + 403 disambiguation and updates the tree via the store. -->
+    <UploadModal
+      v-if="showUploadModal && uploadTargetSubjectId !== null"
+      :subject-id="uploadTargetSubjectId"
+      :subject-is-global="uploadTargetSubject?.is_global ?? false"
+      :subject-name="uploadTargetSubject?.name"
+      :folder-id="uploadTargetFolderId"
+      @close="closeUploadModal"
     />
   </div>
 </template>

@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.db.session import async_session_factory
 from app.models.document import Document, IngestionStatus
-from app.services.ingestion.pipeline import IngestionPipeline
+from app.services.ingestion.strategies import build_pipeline_for
 
 logger = logging.getLogger(__name__)
 
@@ -123,14 +123,26 @@ class IngestionQueue:
                 self._queue.task_done()
 
     async def _run_job(self, job: IngestionJob) -> None:
-        """Run one ingestion job in a fresh session; mark failed on hard error."""
+        """Run one ingestion job in a fresh session; mark failed on hard error.
+
+        The document's ``file_type`` selects the ingestion strategy (PDF vision,
+        image vision, or text/markdown chunking) via ``build_pipeline_for``.
+        """
         settings = get_settings()
-        pipeline = IngestionPipeline(
-            api_key=job.api_key,
-            concurrency=settings.ingestion_concurrency,
-        )
         async with self._session_factory() as session:
             try:
+                document = await session.get(Document, job.document_id)
+                if document is None:
+                    logger.warning(
+                        "Document %d not found; skipping ingestion", job.document_id
+                    )
+                    return
+                pipeline = build_pipeline_for(
+                    document.file_type,
+                    api_key=job.api_key,
+                    concurrency=settings.ingestion_concurrency,
+                    file_path=document.file_path,
+                )
                 await pipeline.ingest_document(session, job.document_id)
             except Exception as exc:  # noqa: BLE001 - persist failure, don't crash
                 logger.exception(

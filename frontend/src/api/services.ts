@@ -179,8 +179,11 @@ export const documentsApi = {
     return api.get<DocumentListResponse>(`/subjects/${subjectId}/documents`)
   },
   /**
-   * Upload a PDF into a subject, optionally targeting a folder. Ingestion is
-   * slow; callers should disable the UI / show progress while this resolves.
+   * Upload a document into a subject, optionally targeting a folder. Session 3
+   * accepts PDF, Markdown (.md/.markdown), plain text (.txt) and images
+   * (.png/.jpg/.jpeg/.webp) — the server maps the extension to a `file_type`.
+   * `isGlobal` is only honored inside a PUBLIC space (forced false otherwise).
+   * Ingestion is async: this resolves with a `pending` document (202).
    */
   async upload(
     subjectId: number,
@@ -227,10 +230,18 @@ export const documentsApi = {
   },
   /**
    * Fetch a single rendered page image as an authenticated object URL. The
-   * caller must revoke the returned URL when done.
+   * caller must revoke the returned URL when done. PDF documents only (the
+   * server returns 400 for other formats).
    */
   async getPageImageObjectUrl(documentId: number, pageNumber: number): Promise<string> {
     return api.getObjectUrl(`/documents/${documentId}/pages/${pageNumber}/image`)
+  },
+  /**
+   * Fetch a document's raw file decoded as TEXT (with auth). Used by the viewer
+   * to render markdown/plain-text documents (Session 3 multi-format viewer).
+   */
+  async getFileText(documentId: number): Promise<string> {
+    return api.getText(`/documents/${documentId}/file`)
   },
 }
 

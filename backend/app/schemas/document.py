@@ -13,6 +13,10 @@ class DocumentResponse(BaseModel):
     uploaded_at: datetime
     is_global: bool = False
     owner_id: Optional[int] = None
+    # Source format: one of pdf | markdown | text | image (see models FileType,
+    # DECISIONS D7). Drives the frontend viewer's rendering + the ingestion
+    # strategy. Defaults to 'pdf' to match the column's server default.
+    file_type: str = "pdf"
 
     # Ingestion status fields — included so a tree UI can render status chips
     # for every document in a subject list without N extra status calls.

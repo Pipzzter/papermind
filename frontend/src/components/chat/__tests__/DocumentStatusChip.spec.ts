@@ -13,6 +13,7 @@ function makeDoc(overrides: Partial<DocumentInfo> = {}): DocumentInfo {
     is_global: false,
     owner_id: 1,
     folder_id: null,
+    file_type: 'pdf',
     status: 'pending' as DocumentStatus,
     page_count: null,
     pages_processed: 0,

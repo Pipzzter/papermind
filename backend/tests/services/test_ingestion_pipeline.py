@@ -328,6 +328,144 @@ async def test_two_documents_both_complete(db_session, tmp_path):
     assert r2.chunks_inserted == 3
 
 
+# --- Multi-format: text / markdown strategy (no PyMuPDF, no Gemini vision) ----
+
+
+async def _make_pending_text_document(
+    db_session, tmp_path, *, content: bytes, ext: str, file_type: str
+) -> Document:
+    from app.models.document import FileType as _FT  # noqa: F401 (keeps import local)
+
+    n = next(_UNIQ)
+    user = User(email=f"t{n}@e.com", hashed_password="x")
+    db_session.add(user)
+    await db_session.flush()
+    subject = Subject(name="S", slug=f"s-txt-{n}", owner_id=user.id)
+    db_session.add(subject)
+    await db_session.flush()
+
+    path = tmp_path / f"doc{ext}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+    doc = Document(
+        subject_id=subject.id,
+        filename=f"doc{ext}",
+        file_path=str(path),
+        file_type=file_type,
+        total_pages=1,
+        page_count=1,
+        owner_id=user.id,
+        status=IngestionStatus.PENDING,
+    )
+    db_session.add(doc)
+    await db_session.commit()
+    return doc
+
+
+@pytest.mark.asyncio
+async def test_markdown_ingests_to_chunks_page_zero(db_session, tmp_path):
+    """A markdown doc chunks by heading, embeds directly, all chunks at page 0."""
+    from app.models.document import FileType
+    from app.services.ingestion.strategies import RawFileRenderer, TextChunker
+
+    md = (
+        b"# Introduction\n\nThis is the intro paragraph.\n\n"
+        b"## Details\n\nSome detailed content here.\n"
+    )
+    doc = await _make_pending_text_document(
+        db_session, tmp_path, content=md, ext=".md", file_type=FileType.MARKDOWN
+    )
+
+    pipeline = IngestionPipeline(
+        renderer=RawFileRenderer(),
+        chunker=TextChunker(FileType.MARKDOWN),
+        embedder=_StubEmbedder(),
+    )
+    result = await pipeline.ingest_document(db_session, doc.id)
+
+    assert result.status == IngestionStatus.COMPLETED
+    assert result.total_pages == 1
+    assert result.chunks_inserted >= 2
+
+    rows = (
+        await db_session.execute(
+            select(DocumentChunk).where(DocumentChunk.document_id == doc.id)
+        )
+    ).scalars().all()
+    assert len(rows) >= 2
+    # Non-paginated => every chunk is page 0 (DECISIONS D7), typed 'text'.
+    assert all(c.page_number == 0 for c in rows)
+    assert all(c.chunk_type == "text" for c in rows)
+    # Heading structure preserved as section_title.
+    assert {"Introduction", "Details"} <= {c.section_title for c in rows if c.section_title}
+    # search_vector populated in the INSERT.
+    null_vectors = (
+        await db_session.execute(
+            select(func.count(DocumentChunk.id)).where(
+                DocumentChunk.document_id == doc.id,
+                DocumentChunk.search_vector.is_(None),
+            )
+        )
+    ).scalar()
+    assert null_vectors == 0
+
+
+@pytest.mark.asyncio
+async def test_plain_text_ingests_to_chunks_page_zero(db_session, tmp_path):
+    """A .txt doc ingests to page-0 chunks with no section titles."""
+    from app.models.document import FileType
+    from app.services.ingestion.strategies import RawFileRenderer, TextChunker
+
+    txt = b"First paragraph of notes.\n\nSecond paragraph with more detail.\n"
+    doc = await _make_pending_text_document(
+        db_session, tmp_path, content=txt, ext=".txt", file_type=FileType.TEXT
+    )
+
+    pipeline = IngestionPipeline(
+        renderer=RawFileRenderer(),
+        chunker=TextChunker(FileType.TEXT),
+        embedder=_StubEmbedder(),
+    )
+    result = await pipeline.ingest_document(db_session, doc.id)
+
+    assert result.status == IngestionStatus.COMPLETED
+    rows = (
+        await db_session.execute(
+            select(DocumentChunk).where(DocumentChunk.document_id == doc.id)
+        )
+    ).scalars().all()
+    assert len(rows) >= 1
+    assert all(c.page_number == 0 for c in rows)
+
+
+def test_build_pipeline_for_selects_strategy():
+    """The factory wires the right renderer/chunker per file_type (unit, no DB)."""
+    from app.models.document import FileType
+    from app.services.ingestion.pdf_renderer import PdfRenderer
+    from app.services.ingestion.strategies import (
+        RawFileRenderer,
+        TextChunker,
+        build_pipeline_for,
+    )
+    from app.services.ingestion.vision_chunker import VisionChunker
+
+    pdf = build_pipeline_for(FileType.PDF, api_key="k", embedder=object())
+    assert isinstance(pdf.renderer, PdfRenderer)
+    assert isinstance(pdf.chunker, VisionChunker)
+
+    text = build_pipeline_for(FileType.TEXT, api_key=None, embedder=object())
+    assert isinstance(text.renderer, RawFileRenderer)
+    assert isinstance(text.chunker, TextChunker)
+
+    image = build_pipeline_for(
+        FileType.IMAGE, api_key="k", file_path="/x/scan.webp", embedder=object()
+    )
+    assert isinstance(image.renderer, RawFileRenderer)
+    assert isinstance(image.chunker, VisionChunker)
+    assert image.chunker.mime_type == "image/webp"
+
+
 # --- Queue: startup recovery -------------------------------------------------
 
 

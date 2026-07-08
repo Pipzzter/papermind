@@ -2,7 +2,7 @@
  * Auth, Users, Subjects, Documents & Chat API
  */
 
-import { api } from './client'
+import { api, streamSSE, type SseEvent } from './client'
 import type {
   AuthResponse,
   User,
@@ -17,7 +17,6 @@ import type {
   Folder,
   FolderListResponse,
   ChatRequest,
-  ChatResponse,
   PageChatRequest,
   ConversationDetail,
   ConversationInfo,
@@ -186,20 +185,38 @@ export const foldersApi = {
 
 export const chatApi = {
   /**
-   * Send a chat message scoped to a subject, optionally narrowed to a folder
+   * Stream a chat message scoped to a subject, optionally narrowed to a folder
    * (request.folder_id). When folder_id is null/omitted the whole subject is
    * searched; when set, retrieval is limited to that folder + its subfolders.
+   *
+   * Returns an async generator of parsed SSE events. Protocol (see backend
+   * `chat.py`): `meta` {conversation_id} → `delta` {text}* → `sources` [...] →
+   * `done` {}; a mid-stream failure arrives as `error` {detail}. Pre-stream
+   * failures (403/404/422) reject as an ApiError before any event is yielded.
+   * Pass an AbortSignal to cancel generation.
    */
-  async send(request: ChatRequest): Promise<ChatResponse> {
-    return api.post<ChatResponse>('/chat/', request)
+  streamMessage(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<SseEvent> {
+    return streamSSE('/chat/', request, signal)
   },
-  async sendPageQuestion(request: PageChatRequest): Promise<ChatResponse> {
-    return api.post<ChatResponse>('/chat/page', request)
+  /** Stream an "ask about this page" answer (same event protocol). */
+  streamPageQuestion(
+    request: PageChatRequest,
+    signal?: AbortSignal,
+  ): AsyncGenerator<SseEvent> {
+    return streamSSE('/chat/page', request, signal)
   },
   async getConversation(conversationId: number): Promise<ConversationDetail> {
     return api.get<ConversationDetail>(`/chat/conversations/${conversationId}`)
   },
   async listConversations(subjectId: number): Promise<ConversationInfo[]> {
     return api.get<ConversationInfo[]>(`/chat/subjects/${subjectId}/conversations`)
+  },
+  /** Rename a conversation (owner-only). Returns the updated conversation. */
+  async renameConversation(conversationId: number, title: string): Promise<ConversationInfo> {
+    return api.patch<ConversationInfo>(`/chat/conversations/${conversationId}`, { title })
+  },
+  /** Delete a conversation (owner-only, 204). */
+  async deleteConversation(conversationId: number): Promise<void> {
+    return api.delete<void>(`/chat/conversations/${conversationId}`)
   },
 }

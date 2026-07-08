@@ -12,6 +12,12 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1'
 /** localStorage key under which the access token is persisted. */
 export const TOKEN_STORAGE_KEY = 'papermind_token'
 
+/** A parsed Server-Sent Event: its `event:` name and JSON-decoded `data:`. */
+export interface SseEvent {
+  event: string
+  data: unknown
+}
+
 interface RequestOptions {
   headers?: Record<string, string>
 }
@@ -218,3 +224,107 @@ class ApiClient {
 }
 
 export const api = new ApiClient(API_BASE_URL)
+
+/**
+ * POST `body` and stream a Server-Sent Events response as an async generator of
+ * parsed {@link SseEvent}s.
+ *
+ * The shared `ApiClient` buffers whole JSON responses and cannot stream, so this
+ * standalone helper drives `fetch` + a `ReadableStream` reader directly. It:
+ * - attaches the bearer token (and clears it + notifies on 401, like the client),
+ * - throws an {@link ApiError} for a non-OK response BEFORE yielding anything, so
+ *   pre-stream failures (403 no key, 404 not-owned, 422 bad page) surface exactly
+ *   like ordinary requests (the server does not open the stream in those cases),
+ * - accepts an `AbortSignal` so callers can cancel an in-flight generation.
+ *
+ * Frames are `event: <name>\n` + one-or-more `data: <chunk>` lines, terminated by
+ * a blank line; `data` is JSON-parsed (falling back to the raw string).
+ */
+export async function* streamSSE(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): AsyncGenerator<SseEvent> {
+  const token = getToken()
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  }
+  if (token) headers['Authorization'] = `Bearer ${token}`
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  })
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      clearToken()
+      if (unauthorizedHandler) unauthorizedHandler()
+    }
+    let detail = `HTTP ${response.status}`
+    try {
+      const errBody = await response.json()
+      if (errBody && typeof errBody.detail === 'string') detail = errBody.detail
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(detail, response.status)
+  }
+
+  if (!response.body) {
+    throw new ApiError('Streaming is not supported in this environment', 0)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+
+      // SSE frames are separated by a blank line. Process each complete frame.
+      let sep: number
+      while ((sep = buffer.indexOf('\n\n')) !== -1) {
+        const rawFrame = buffer.slice(0, sep)
+        buffer = buffer.slice(sep + 2)
+        const parsed = parseSseFrame(rawFrame)
+        if (parsed) yield parsed
+      }
+    }
+    // Flush any trailing frame that wasn't blank-line terminated.
+    const tail = parseSseFrame(buffer)
+    if (tail) yield tail
+  } finally {
+    // Ensure the network stream is released if the consumer stops early / aborts.
+    reader.cancel().catch(() => {})
+  }
+}
+
+/** Parse one raw SSE frame (its lines) into an {@link SseEvent}, or null. */
+function parseSseFrame(rawFrame: string): SseEvent | null {
+  let event = 'message'
+  const dataLines: string[] = []
+  for (const line of rawFrame.split('\n')) {
+    if (line.startsWith('event:')) {
+      event = line.slice(6).trim()
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''))
+    }
+    // Lines starting with ':' are comments; blank lines are ignored.
+  }
+  if (dataLines.length === 0) return null
+  const raw = dataLines.join('\n')
+  let data: unknown = raw
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    /* keep the raw string if it isn't JSON */
+  }
+  return { event, data }
+}

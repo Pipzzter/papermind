@@ -9,7 +9,9 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
-    password: Annotated[str, Field(min_length=1)]
+    # Enforce a minimum password length (8) and a sane maximum (128) to resist
+    # trivially weak passwords while capping hashing cost / abuse.
+    password: Annotated[str, Field(min_length=8, max_length=128)]
 
 
 class UserRead(UserBase):
@@ -29,6 +31,7 @@ class UserProfile(BaseModel):
     email: EmailStr
     full_name: Optional[str] = None
     has_gemini_key: bool
+    is_admin: bool = False
 
 
 class UserSummary(BaseModel):

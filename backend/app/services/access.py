@@ -226,10 +226,39 @@ async def collect_folder_subtree_document_ids(
 
 
 def require_user_gemini_key(user: User) -> str:
-    """Return the caller's decrypted Gemini key, or raise 403 if none is set."""
+    """Return the caller's decrypted Gemini key, or raise 403 if none is usable.
+
+    Also raises 403 when a key is stored but can no longer be decrypted (e.g. the
+    encryption key was rotated): ``decrypt_secret`` returns ``None`` in that case,
+    which we treat as "no key set" so the user is prompted to re-enter it.
+    """
     if not user.gemini_api_key_encrypted:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=GEMINI_KEY_REQUIRED_DETAIL,
         )
-    return decrypt_secret(user.gemini_api_key_encrypted)
+    decrypted = decrypt_secret(user.gemini_api_key_encrypted)
+    if decrypted is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=GEMINI_KEY_REQUIRED_DETAIL,
+        )
+    return decrypted
+
+
+def ensure_can_set_global(user: User, is_global: bool) -> None:
+    """Guard the ``is_global`` flag: only admins may publish content globally.
+
+    Raises 403 if a non-admin tries to set ``is_global=True`` (on subject
+    create/update or document upload). A falsy ``is_global`` is always allowed,
+    so ordinary users can still create/update private content freely.
+
+    Session 3's upload endpoint MUST call this before honoring an ``is_global``
+    upload flag (it is told to use ``access.py`` helpers for authorization);
+    Session 6 should verify that wiring.
+    """
+    if is_global and not getattr(user, "is_admin", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can publish global content",
+        )

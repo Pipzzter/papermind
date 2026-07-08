@@ -1,0 +1,307 @@
+"""Subject hardening: is_global is admin-only (create + PATCH), duplicate slug ->
+409, and DELETE cascades DB rows + removes the subject's on-disk files.
+"""
+
+import pytest
+from app.models.conversation import Conversation
+from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
+from app.models.folder import Folder
+from app.models.subject import Subject
+from app.models.user import User
+from fastapi import status
+from httpx import AsyncClient
+from sqlalchemy import func, select, update
+
+pytestmark = pytest.mark.asyncio
+
+
+async def _register_and_token(client: AsyncClient, email: str) -> str:
+    resp = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "secretpw", "full_name": "T"},
+    )
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    return resp.json()["access_token"]
+
+
+async def _promote_to_admin(session, email: str) -> None:
+    await session.execute(
+        update(User).where(User.email == email).values(is_admin=True)
+    )
+    await session.commit()
+
+
+async def _user_id(session, email: str) -> int:
+    res = await session.execute(select(User).where(User.email == email))
+    return res.scalar_one().id
+
+
+# --------------------------------------------------------------------------- #
+# is_global is admin-only
+# --------------------------------------------------------------------------- #
+
+
+async def test_non_admin_cannot_create_global_subject(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "plebe@sub.com")
+    resp = await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "G", "slug": "g1", "is_global": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
+
+
+async def test_non_admin_can_create_private_subject(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "plebe2@sub.com")
+    resp = await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "P", "slug": "p1", "is_global": False},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_201_CREATED
+    assert resp.json()["is_global"] is False
+
+
+async def test_admin_can_create_global_subject(
+    async_client: AsyncClient, db_session
+):
+    token = await _register_and_token(async_client, "admin@sub.com")
+    await _promote_to_admin(db_session, "admin@sub.com")
+    resp = await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "G", "slug": "g2", "is_global": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_201_CREATED
+    assert resp.json()["is_global"] is True
+
+
+async def test_non_admin_cannot_patch_subject_global(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "plebe3@sub.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "P", "slug": "p3", "is_global": False},
+        headers=headers,
+    )
+    subject_id = created.json()["id"]
+
+    resp = await async_client.patch(
+        f"/api/v1/subjects/{subject_id}",
+        json={"is_global": True},
+        headers=headers,
+    )
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
+
+
+async def test_patch_noop_global_is_allowed_for_non_admin(async_client: AsyncClient):
+    # Re-sending the SAME is_global value (false) must not 403.
+    token = await _register_and_token(async_client, "plebe4@sub.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "P", "slug": "p4", "is_global": False},
+        headers=headers,
+    )
+    subject_id = created.json()["id"]
+
+    resp = await async_client.patch(
+        f"/api/v1/subjects/{subject_id}",
+        json={"is_global": False, "name": "P-renamed"},
+        headers=headers,
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    assert resp.json()["name"] == "P-renamed"
+
+
+# --------------------------------------------------------------------------- #
+# duplicate slug -> 409
+# --------------------------------------------------------------------------- #
+
+
+async def test_duplicate_slug_returns_409(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "dup@sub.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    body = {"name": "D", "slug": "dup-slug", "is_global": False}
+    first = await async_client.post("/api/v1/subjects/", json=body, headers=headers)
+    assert first.status_code == status.HTTP_201_CREATED
+    second = await async_client.post("/api/v1/subjects/", json=body, headers=headers)
+    assert second.status_code == status.HTTP_409_CONFLICT
+
+
+# --------------------------------------------------------------------------- #
+# DELETE cascades + removes files
+# --------------------------------------------------------------------------- #
+
+
+async def test_delete_subject_cascades_and_removes_files(
+    async_client: AsyncClient, db_session, tmp_path, monkeypatch
+):
+    from app.api.v1.routers import subjects as subjects_router
+
+    # Point the on-disk upload root at a temp dir so we can assert file removal.
+    monkeypatch.setattr(subjects_router, "UPLOAD_DIR", tmp_path)
+
+    token = await _register_and_token(async_client, "delowner@sub.com")
+    owner_id = await _user_id(db_session, "delowner@sub.com")
+
+    subject = Subject(name="S", slug="del-s", owner_id=owner_id, is_global=False)
+    db_session.add(subject)
+    await db_session.commit()
+    await db_session.refresh(subject)
+
+    folder = Folder(subject_id=subject.id, name="f", owner_id=owner_id)
+    db_session.add(folder)
+    await db_session.commit()
+    await db_session.refresh(folder)
+
+    # On-disk files for the subject.
+    subject_dir = tmp_path / str(subject.id)
+    subject_dir.mkdir(parents=True)
+    pdf = subject_dir / "a.pdf"
+    pdf.write_bytes(b"%PDF fake")
+
+    doc = Document(
+        subject_id=subject.id,
+        folder_id=folder.id,
+        filename="a.pdf",
+        file_path=str(pdf),
+        total_pages=1,
+        owner_id=owner_id,
+    )
+    db_session.add(doc)
+    await db_session.commit()
+    await db_session.refresh(doc)
+
+    chunk = DocumentChunk(
+        document_id=doc.id, page_number=0, chunk_index=0, content="hi"
+    )
+    conversation = Conversation(
+        user_id=owner_id, subject_id=subject.id, title="c"
+    )
+    db_session.add_all([chunk, conversation])
+    await db_session.commit()
+
+    subject_id = subject.id
+    doc_id = doc.id
+
+    resp = await async_client.delete(
+        f"/api/v1/subjects/{subject_id}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_204_NO_CONTENT
+
+    # DB rows cascaded away.
+    assert (
+        await db_session.execute(
+            select(func.count()).select_from(Subject).where(Subject.id == subject_id)
+        )
+    ).scalar() == 0
+    assert (
+        await db_session.execute(
+            select(func.count()).select_from(Document).where(Document.id == doc_id)
+        )
+    ).scalar() == 0
+    assert (
+        await db_session.execute(
+            select(func.count())
+            .select_from(DocumentChunk)
+            .where(DocumentChunk.document_id == doc_id)
+        )
+    ).scalar() == 0
+    assert (
+        await db_session.execute(
+            select(func.count())
+            .select_from(Conversation)
+            .where(Conversation.subject_id == subject_id)
+        )
+    ).scalar() == 0
+    assert (
+        await db_session.execute(
+            select(func.count())
+            .select_from(Folder)
+            .where(Folder.subject_id == subject_id)
+        )
+    ).scalar() == 0
+
+    # On-disk directory removed.
+    assert not subject_dir.exists()
+
+
+async def test_delete_subject_forbidden_for_non_owner_non_admin(
+    async_client: AsyncClient, db_session
+):
+    owner_token = await _register_and_token(async_client, "o@del.com")  # noqa: F841
+    owner_id = await _user_id(db_session, "o@del.com")
+    subject = Subject(name="S", slug="del-403", owner_id=owner_id)
+    db_session.add(subject)
+    await db_session.commit()
+    await db_session.refresh(subject)
+
+    stranger_token = await _register_and_token(async_client, "s@del.com")
+    resp = await async_client.delete(
+        f"/api/v1/subjects/{subject.id}",
+        headers={"Authorization": f"Bearer {stranger_token}"},
+    )
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
+
+
+async def test_admin_can_delete_any_subject(
+    async_client: AsyncClient, db_session, tmp_path, monkeypatch
+):
+    from app.api.v1.routers import subjects as subjects_router
+
+    monkeypatch.setattr(subjects_router, "UPLOAD_DIR", tmp_path)
+
+    owner_token = await _register_and_token(async_client, "owner@del2.com")  # noqa: F841
+    owner_id = await _user_id(db_session, "owner@del2.com")
+    subject = Subject(name="S", slug="del-admin", owner_id=owner_id)
+    db_session.add(subject)
+    await db_session.commit()
+    await db_session.refresh(subject)
+    subject_id = subject.id
+
+    admin_token = await _register_and_token(async_client, "admin@del2.com")
+    await _promote_to_admin(db_session, "admin@del2.com")
+
+    resp = await async_client.delete(
+        f"/api/v1/subjects/{subject_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == status.HTTP_204_NO_CONTENT
+
+
+async def test_delete_missing_subject_returns_404(
+    async_client: AsyncClient, db_session, tmp_path, monkeypatch
+):
+    from app.api.v1.routers import subjects as subjects_router
+
+    monkeypatch.setattr(subjects_router, "UPLOAD_DIR", tmp_path)
+    token = await _register_and_token(async_client, "nf@del.com")
+    resp = await async_client.delete(
+        "/api/v1/subjects/999999",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+
+# --------------------------------------------------------------------------- #
+# password policy at the register boundary
+# --------------------------------------------------------------------------- #
+
+
+async def test_register_short_password_returns_422(async_client: AsyncClient):
+    resp = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "short@pw.com", "password": "short7!", "full_name": "T"},
+    )
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+async def test_register_duplicate_email_returns_409(async_client: AsyncClient):
+    body = {"email": "dupe@pw.com", "password": "secretpw", "full_name": "T"}
+    first = await async_client.post("/api/v1/auth/register", json=body)
+    assert first.status_code == status.HTTP_201_CREATED
+    second = await async_client.post("/api/v1/auth/register", json=body)
+    assert second.status_code == status.HTTP_409_CONFLICT

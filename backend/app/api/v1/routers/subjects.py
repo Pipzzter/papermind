@@ -1,6 +1,8 @@
 """Subjects API router — subject CRUD + sharing/membership (all auth-protected)."""
 
 import logging
+import shutil
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
@@ -22,6 +24,7 @@ from app.schemas.subject import (
 )
 from app.schemas.user import UserSummary
 from app.services.access import (
+    ensure_can_set_global,
     get_subject_or_404,
     is_subject_member,
     require_subject_access,
@@ -30,6 +33,10 @@ from app.services.access import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Root of on-disk uploads (…/app/static/uploads); a subject's files live under
+# ``UPLOAD_DIR / str(subject_id)``. Kept in sync with routers/documents.py.
+UPLOAD_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads"
 
 
 async def _document_count(session: AsyncSession, subject_id: int) -> int:
@@ -72,6 +79,30 @@ def _to_response(
     )
 
 
+def _document_count_subquery():
+    """Grouped subquery: subject_id -> number of documents."""
+    return (
+        select(
+            Document.subject_id.label("subject_id"),
+            func.count(Document.id).label("document_count"),
+        )
+        .group_by(Document.subject_id)
+        .subquery()
+    )
+
+
+def _member_count_subquery():
+    """Grouped subquery: subject_id -> number of subject members."""
+    return (
+        select(
+            SubjectMember.subject_id.label("subject_id"),
+            func.count(SubjectMember.user_id).label("member_count"),
+        )
+        .group_by(SubjectMember.subject_id)
+        .subquery()
+    )
+
+
 @router.get("/", response_model=SubjectListResponse)
 async def list_subjects(
     user: CurrentUser,
@@ -81,40 +112,48 @@ async def list_subjects(
 
     Global subjects are no longer auto-included here; they are discovered via
     ``GET /subjects/public`` and added on demand via the subscribe endpoint.
+
+    Filtering (owned OR subscribed) and the document / member counts are all
+    computed in a single SQL query via grouped subqueries — no full-table scan
+    and no per-row count round-trips.
     """
-    # Subject ids the user is an explicit member of (i.e. subscribed/shared).
-    member_rows = await session.execute(
-        select(SubjectMember.subject_id).where(SubjectMember.user_id == user.id)
+    doc_counts = _document_count_subquery()
+    member_counts = _member_count_subquery()
+    # LEFT JOIN membership for THIS user so we can both filter on it and expose
+    # ``is_subscribed`` without a second query.
+    my_membership = (
+        select(SubjectMember.subject_id)
+        .where(SubjectMember.user_id == user.id)
+        .subquery()
     )
-    member_subject_ids = {row[0] for row in member_rows.all()}
 
     result = await session.execute(
         select(
             Subject,
-            func.count(Document.id).label("document_count"),
+            func.coalesce(doc_counts.c.document_count, 0),
+            func.coalesce(member_counts.c.member_count, 0),
+            my_membership.c.subject_id.isnot(None),
         )
-        .outerjoin(Document, Document.subject_id == Subject.id)
-        .group_by(Subject.id)
+        .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
+        .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
+        .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
+        .where(
+            (Subject.owner_id == user.id)
+            | (my_membership.c.subject_id.isnot(None))
+        )
         .order_by(Subject.name)
     )
-    rows = result.all()
 
-    subjects = []
-    for subject, doc_count in rows:
-        is_owner = subject.owner_id == user.id
-        is_member = subject.id in member_subject_ids
-        # Personal list = owned OR subscribed. Global no longer auto-included.
-        if not (is_owner or is_member):
-            continue
-        subjects.append(
-            _to_response(
-                subject,
-                document_count=doc_count,
-                member_count=await _member_count(session, subject.id),
-                user=user,
-                is_subscribed=is_member,
-            )
+    subjects = [
+        _to_response(
+            subject,
+            document_count=doc_count,
+            member_count=member_count,
+            user=user,
+            is_subscribed=is_member,
         )
+        for subject, doc_count, member_count, is_member in result.all()
+    ]
 
     return SubjectListResponse(subjects=subjects)
 
@@ -166,7 +205,13 @@ async def create_subject(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Create a new subject owned by the current user."""
+    """Create a new subject owned by the current user.
+
+    Only admins may create a *global* (publicly discoverable) subject; a
+    non-admin passing ``is_global=True`` gets 403.
+    """
+    ensure_can_set_global(user, data.is_global)
+
     existing = await session.execute(
         select(Subject).where(Subject.slug == data.slug)
     )
@@ -232,7 +277,12 @@ async def update_subject(
         subject.description = updates["description"]
 
     if "is_global" in updates:
-        subject.is_global = bool(updates["is_global"])
+        new_is_global = bool(updates["is_global"])
+        # Only admins may toggle a subject's global visibility. Re-applying the
+        # current value is a no-op and always allowed.
+        if new_is_global != subject.is_global:
+            ensure_can_set_global(user, new_is_global)
+        subject.is_global = new_is_global
 
     await session.commit()
     await session.refresh(subject)
@@ -245,6 +295,45 @@ async def update_subject(
         # Owner is never a subscriber; _to_response also forces this off for owners.
         is_subscribed=False,
     )
+
+
+@router.delete("/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject(
+    subject_id: int,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    """Delete a subject and everything under it. Owner or admin only.
+
+    Cascades (via ORM ``delete-orphan`` relationships + DB ``ON DELETE CASCADE``)
+    to the subject's folders, documents, chunks, conversations and messages, then
+    removes the subject's on-disk upload directory. Returns 204. 404 if missing,
+    403 if the caller is neither the owner nor an admin.
+    """
+    subject = await get_subject_or_404(session, subject_id=subject_id)
+
+    if subject.owner_id != user.id and not getattr(user, "is_admin", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the subject owner or an administrator can delete it",
+        )
+
+    # Remove DB rows first (cascades to documents/chunks/conversations/members).
+    await session.delete(subject)
+    await session.commit()
+
+    # Then remove the subject's files from disk (best-effort; a missing dir is
+    # fine, and a filesystem error must not fail an already-committed delete).
+    subject_dir = UPLOAD_DIR / str(subject_id)
+    if subject_dir.exists():
+        try:
+            shutil.rmtree(subject_dir)
+        except OSError:
+            logger.warning(
+                "Failed to remove upload dir %s after deleting subject %s",
+                subject_dir,
+                subject_id,
+            )
 
 
 @router.get("/{slug}", response_model=SubjectResponse)

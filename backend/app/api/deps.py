@@ -66,3 +66,17 @@ async def get_current_user(
 
 # Convenience alias for route signatures: `user: CurrentUser`.
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def get_current_admin(user: CurrentUser) -> User:
+    """Require the authenticated user to be an admin, else raise 403."""
+    if not getattr(user, "is_admin", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges required",
+        )
+    return user
+
+
+# Convenience alias for admin-only route signatures: `user: CurrentAdmin`.
+CurrentAdmin = Annotated[User, Depends(get_current_admin)]

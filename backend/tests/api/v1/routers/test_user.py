@@ -6,8 +6,10 @@ endpoints are exercised end-to-end.
 """
 
 import pytest
+from app.models.user import User
 from fastapi import status
 from httpx import AsyncClient
+from sqlalchemy import update
 
 pytestmark = pytest.mark.asyncio
 
@@ -22,6 +24,14 @@ async def _register_and_token(client: AsyncClient, email: str, password: str) ->
     return resp.json()["access_token"]
 
 
+async def _promote_to_admin(session, email: str) -> None:
+    """Flag an existing user as admin directly in the DB (settings are frozen)."""
+    await session.execute(
+        update(User).where(User.email == email).values(is_admin=True)
+    )
+    await session.commit()
+
+
 async def test_get_me_returns_profile(async_client: AsyncClient):
     token = await _register_and_token(async_client, "me@example.com", "secretpw")
 
@@ -34,6 +44,7 @@ async def test_get_me_returns_profile(async_client: AsyncClient):
     assert body["email"] == "me@example.com"
     assert body["full_name"] == "Test User"
     assert body["has_gemini_key"] is False
+    assert body["is_admin"] is False
 
 
 async def test_get_me_requires_auth(async_client: AsyncClient):
@@ -41,7 +52,15 @@ async def test_get_me_requires_auth(async_client: AsyncClient):
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
-async def test_set_and_delete_gemini_key(async_client: AsyncClient):
+async def test_set_and_delete_gemini_key(async_client: AsyncClient, monkeypatch):
+    # The endpoint validates the key against Gemini before storing; stub that out
+    # so this test exercises storage/retrieval without a real network call.
+    from app.api.v1.routers import user as user_router
+
+    monkeypatch.setattr(
+        user_router, "_validate_gemini_key_sync", lambda api_key: None
+    )
+
     token = await _register_and_token(async_client, "key@example.com", "secretpw")
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -64,14 +83,54 @@ async def test_set_and_delete_gemini_key(async_client: AsyncClient):
     assert me_resp2.json()["has_gemini_key"] is False
 
 
+async def test_set_gemini_key_rejects_invalid_key(
+    async_client: AsyncClient, monkeypatch
+):
+    # Simulate the Gemini validation call failing (bad/unreachable key): the
+    # endpoint must return 422 and NOT store anything.
+    from app.api.v1.routers import user as user_router
+
+    def _boom(api_key):
+        raise RuntimeError("invalid api key")
+
+    monkeypatch.setattr(user_router, "_validate_gemini_key_sync", _boom)
+
+    token = await _register_and_token(async_client, "badkey@example.com", "secretpw")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = await async_client.put(
+        "/api/v1/users/me/gemini-key",
+        json={"api_key": "totally-invalid"},
+        headers=headers,
+    )
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+    # Nothing was persisted.
+    me_resp = await async_client.get("/api/v1/users/me", headers=headers)
+    assert me_resp.json()["has_gemini_key"] is False
+
+
 async def test_list_users_requires_auth(async_client: AsyncClient):
     resp = await async_client.get("/api/v1/users/")
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
-async def test_list_users_returns_registered_users(async_client: AsyncClient):
+async def test_list_users_forbidden_for_non_admin(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "plebe@example.com", "secretpw")
+
+    resp = await async_client.get(
+        "/api/v1/users/", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
+
+
+async def test_list_users_returns_registered_users_for_admin(
+    async_client: AsyncClient, db_session
+):
     token = await _register_and_token(async_client, "lister@example.com", "secretpw")
     await _register_and_token(async_client, "other@example.com", "secretpw")
+    await _promote_to_admin(db_session, "lister@example.com")
 
     resp = await async_client.get(
         "/api/v1/users/", headers={"Authorization": f"Bearer {token}"}

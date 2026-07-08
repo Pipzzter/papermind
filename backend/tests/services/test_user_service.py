@@ -45,7 +45,7 @@ async def test_get_by_email_handles_missing_user(mock_user_repository):
 
 async def test_create_user_hashes_password(monkeypatch, mock_user_repository):
     service = UserService(mock_user_repository)
-    payload = UserCreate(email=EmailStr("hash@example.com"), password="secret")
+    payload = UserCreate(email=EmailStr("hash@example.com"), password="secretpw")
     fake_hash = "hashed-secret"
     monkeypatch.setattr("app.services.user.get_password_hash", lambda _: fake_hash)
 
@@ -68,7 +68,7 @@ async def test_create_user_hashes_password(monkeypatch, mock_user_repository):
 
 async def test_create_user_respects_provided_hash(monkeypatch, mock_user_repository):
     service = UserService(mock_user_repository)
-    payload = UserCreate(email=EmailStr("hash@example.com"), password="secret")
+    payload = UserCreate(email=EmailStr("hash@example.com"), password="secretpw")
     monkeypatch.setattr(
         "app.services.user.get_password_hash",
         lambda _: (_ for _ in ()).throw(RuntimeError("should not hash")),

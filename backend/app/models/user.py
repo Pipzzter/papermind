@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from app.db.base import Base
-from sqlalchemy import Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
 from sqlalchemy.sql import func
 
 
@@ -14,6 +14,11 @@ class User(Base):
     full_name: str = Column(String(255), nullable=True)
     # User's own Gemini API key, encrypted at rest (Fernet). Nullable until set.
     gemini_api_key_encrypted: str = Column(Text, nullable=True)
+    # Admins may publish global content and list all users. Bootstrapped from the
+    # ADMIN_EMAILS setting on register/login (see services/auth.py).
+    is_admin: bool = Column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     created_at: datetime = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

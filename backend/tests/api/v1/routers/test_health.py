@@ -16,3 +16,14 @@ async def test_health_check_router(async_client: AsyncClient, mock_health_servic
     assert response.json()["status"] == "ok"
     assert "timestamp" in response.json()
     mock_health_service.get_status.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_health_check_reports_database_ok(async_client: AsyncClient):
+    """Against the real test DB, the endpoint runs SELECT 1 and reports ok."""
+    response = await async_client.get("/api/v1/health/")
+
+    assert response.status_code == status.HTTP_200_OK
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["database"] == "ok"

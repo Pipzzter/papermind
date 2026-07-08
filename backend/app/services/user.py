@@ -25,13 +25,18 @@ class UserService:
         return user
 
     async def create_user(
-        self, payload: UserCreate, *, hashed_password: str | None = None
+        self,
+        payload: UserCreate,
+        *,
+        hashed_password: str | None = None,
+        is_admin: bool = False,
     ) -> UserRead:
         password_value = hashed_password or get_password_hash(payload.password)
         user = user_models.User(
             email=EmailStr(payload.email),
             hashed_password=password_value,
             full_name=payload.full_name,
+            is_admin=is_admin,
         )
         self.session.add(user)
         try:

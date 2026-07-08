@@ -8,7 +8,7 @@ from fastapi import status
 async def test_register_user_router(async_client, mock_auth_service):
     payload = {
         "email": "auth@example.com",
-        "password": "secret",
+        "password": "secretpw",
         "full_name": "Auth User",
     }
     mock_auth_service.register_user.return_value = SimpleNamespace(id=1)

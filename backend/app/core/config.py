@@ -39,6 +39,28 @@ def _env_optional_int(name: str) -> int | None:
         raise RuntimeError(f"Environment variable '{name}' must be an integer") from exc
 
 
+def _env_csv(name: str) -> tuple[str, ...]:
+    """Parse a comma-separated env var into a tuple of trimmed, non-empty values.
+
+    Returns an empty tuple when the variable is unset/blank. A tuple (hashable,
+    immutable) keeps the frozen ``Settings`` dataclass hashable.
+    """
+    raw_value = _env_optional(name)
+    if raw_value is None:
+        return ()
+    return tuple(part.strip() for part in raw_value.split(",") if part.strip())
+
+
+def _env_cors_origins(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Parse allowed CORS origins from a comma-separated env var.
+
+    Accepts e.g. ``https://app.example.com,https://staging.example.com``.
+    Falls back to ``default`` (the local dev frontend) when unset/blank.
+    """
+    parsed = _env_csv(name)
+    return parsed or default
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = field(default_factory=lambda: _env_required("APP_NAME"))
@@ -60,10 +82,30 @@ class Settings:
     # optional setting so future caching/background features can opt in.
     redis_url: str | None = field(default_factory=lambda: _env_optional("REDIS_URL"))
     secret_key: str = field(default_factory=lambda: _env_required("SECRET_KEY"))
+    # Dedicated key for encrypting secrets at rest (Fernet), kept separate from
+    # the JWT-signing ``SECRET_KEY``. Optional: if unset we fall back to deriving
+    # a key from ``SECRET_KEY`` (with a loud warning) so dev still works.
+    encryption_key: str | None = field(
+        default_factory=lambda: _env_optional("ENCRYPTION_KEY")
+    )
     access_token_expire_minutes: int = field(
         default_factory=lambda: _env_required_int("ACCESS_TOKEN_EXPIRE_MINUTES")
     )
     jwt_algorithm: str = field(default_factory=lambda: _env_required("JWT_ALGORITHM"))
+    # Allowed CORS origins (comma-separated in the env). Credentials are enabled,
+    # so this must be an explicit allow-list — never ``*`` with credentials.
+    cors_origins: tuple[str, ...] = field(
+        default_factory=lambda: _env_cors_origins(
+            "CORS_ORIGINS", ("http://localhost:5173",)
+        )
+    )
+    # Emails (comma-separated) that are granted admin on register/login. Admins
+    # may publish global content and list all users.
+    admin_emails: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            e.lower() for e in _env_csv("ADMIN_EMAILS")
+        )
+    )
     # SMTP / email settings are optional — no outbound email is wired up yet, so
     # the app must boot without them configured.
     email_from: str | None = field(default_factory=lambda: _env_optional("EMAIL_FROM"))

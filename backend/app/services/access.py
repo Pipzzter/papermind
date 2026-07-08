@@ -74,6 +74,45 @@ async def document_accessible(
     return await subject_accessible(session, subject, user)
 
 
+async def visible_document_ids(
+    session: AsyncSession, subject: Subject, user_id: int | None
+) -> list[int] | None:
+    """Per-document visibility for a space (DECISIONS D2 / CONTRACTS C5).
+
+    Returns the ids of documents in ``subject`` that ``user_id`` may see, OR
+    ``None`` as a sentinel meaning "no restriction — every document is visible"
+    (so callers can skip filtering / pass ``None`` straight to the retriever,
+    which reads ``None`` as "whole subject").
+
+    Rule:
+    - The space **owner** and any explicit **member** see ALL documents -> ``None``.
+    - Anyone else (a community browser of a *public* space; a private space is
+      never reachable by a non-member) sees only ``is_global=True`` documents ->
+      an explicit id list (possibly empty).
+
+    This is applied in ``list_documents`` (the requester's listing) AND in the
+    RAG retriever's candidate set (``agent.py`` intersects it with any folder
+    scope before calling ``HybridRetriever.search``), so a community member
+    chatting a public space never lists OR retrieves an "Only me" document.
+    ``document_accessible`` keeps its separate by-id rule for direct fetches.
+
+    Takes ``user_id`` (not a full ``User``) because the RAG agent only carries
+    the id; the owner/membership checks need nothing more. ``None`` user_id is
+    treated as a non-member (defensive; requests always carry a real user).
+    """
+    if user_id is not None and subject.owner_id == user_id:
+        return None
+    if user_id is not None and await is_subject_member(session, subject.id, user_id):
+        return None
+    rows = await session.execute(
+        select(Document.id).where(
+            Document.subject_id == subject.id,
+            Document.is_global.is_(True),
+        )
+    )
+    return [row[0] for row in rows.all()]
+
+
 async def get_subject_or_404(
     session: AsyncSession, *, subject_id: int | None = None, slug: str | None = None
 ) -> Subject:

@@ -171,6 +171,41 @@ async def test_require_document_owner_non_owner_raises_403(db_session):
 
 
 # --------------------------------------------------------------------------- #
+# visible_document_ids (per-document visibility — DECISIONS D2 / CONTRACTS C5)
+# --------------------------------------------------------------------------- #
+
+
+async def test_visible_document_ids_owner_unrestricted(db_session):
+    owner = await _make_user(db_session, "owner@x.com")
+    subject = await _make_subject(db_session, owner, slug="vis-owner", is_global=True)
+    await _make_document(db_session, subject, owner, is_global=False)
+    await _make_document(db_session, subject, owner, is_global=True)
+    # None => unrestricted: the owner sees every document.
+    assert await access.visible_document_ids(db_session, subject, owner.id) is None
+
+
+async def test_visible_document_ids_member_unrestricted(db_session):
+    owner = await _make_user(db_session, "owner@x.com")
+    member = await _make_user(db_session, "member@x.com")
+    subject = await _make_subject(db_session, owner, slug="vis-member", is_global=True)
+    await _add_member(db_session, subject, member)
+    await _make_document(db_session, subject, owner, is_global=False)
+    assert await access.visible_document_ids(db_session, subject, member.id) is None
+
+
+async def test_visible_document_ids_non_member_only_global(db_session):
+    owner = await _make_user(db_session, "owner@x.com")
+    stranger = await _make_user(db_session, "stranger@x.com")
+    subject = await _make_subject(db_session, owner, slug="vis-pub", is_global=True)
+    private_doc = await _make_document(db_session, subject, owner, is_global=False)
+    shared_doc = await _make_document(db_session, subject, owner, is_global=True)
+    # A community browser (non-member) sees ONLY the shared (is_global) doc.
+    visible = await access.visible_document_ids(db_session, subject, stranger.id)
+    assert visible == [shared_doc.id]
+    assert private_doc.id not in visible
+
+
+# --------------------------------------------------------------------------- #
 # folders (access is inherited from the subject)
 # --------------------------------------------------------------------------- #
 

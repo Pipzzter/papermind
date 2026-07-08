@@ -42,6 +42,17 @@ def _make_pdf_bytes(pages: int = 1) -> bytes:
     return data
 
 
+# Minimal byte payloads carrying each format's real magic header. Upload
+# validation only inspects the magic (or UTF-8 decodability for text/markdown);
+# the ingestion pipeline is stubbed via ``fake_queue``, so these need not be
+# fully valid images — just correctly-tagged.
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+_JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+_WEBP_BYTES = b"RIFF" + b"\x00\x00\x00\x00" + b"WEBP" + b"\x00" * 64
+_MD_BYTES = b"# Heading\n\nSome **markdown** body text.\n"
+_TXT_BYTES = b"Plain text body.\n\nSecond paragraph.\n"
+
+
 @pytest.fixture
 def fake_queue(monkeypatch):
     """Replace the module-level ingestion queue with a recording fake."""
@@ -62,9 +73,17 @@ def upload_dir(tmp_path, monkeypatch):
 
 
 async def _make_user_and_subject(
-    db_session, *, with_key: bool = True, is_admin: bool = False
+    db_session,
+    *,
+    with_key: bool = True,
+    is_admin: bool = False,
+    subject_global: bool = False,
 ) -> tuple[User, Subject, dict]:
-    """Create a user (optionally with a Gemini key) + owned subject; return auth header."""
+    """Create a user (optionally with a Gemini key) + owned subject; return auth header.
+
+    ``subject_global`` makes the owned space public — needed to exercise the
+    per-document visibility rule (is_global is only honored in a public space).
+    """
     n = next(_UNIQ)
     user = User(
         email=f"u{n}@example.com",
@@ -82,7 +101,9 @@ async def _make_user_and_subject(
         except Exception:  # pragma: no cover
             pass
 
-    subject = Subject(name="Algorithms", slug=f"algo-{n}", owner_id=user.id)
+    subject = Subject(
+        name="Algorithms", slug=f"algo-{n}", owner_id=user.id, is_global=subject_global
+    )
     db_session.add(subject)
     await db_session.commit()
 
@@ -260,10 +281,13 @@ async def test_upload_without_gemini_key_403(
 
 
 @pytest.mark.asyncio
-async def test_upload_is_global_allowed_for_non_admin_owner(
+async def test_upload_is_global_honored_in_public_space(
     api_client, db_session, fake_queue, upload_dir
 ):
-    _, subject, headers = await _make_user_and_subject(db_session)
+    # v2 pivot (DECISIONS D2): any owner may publish their own document —
+    # ensure_can_set_global no longer gates on admin — AND is_global is honored
+    # because the parent space is PUBLIC.
+    _, subject, headers = await _make_user_and_subject(db_session, subject_global=True)
 
     pdf = _make_pdf_bytes(pages=1)
     files = {"file": ("notes.pdf", io.BytesIO(pdf), "application/pdf")}
@@ -274,12 +298,194 @@ async def test_upload_is_global_allowed_for_non_admin_owner(
         headers=headers,
     )
 
-    # v2 pivot (DECISIONS D2): any owner may publish their own document —
-    # ensure_can_set_global no longer gates on admin. (Session 3 later refines
-    # this so is_global is only honored inside a public space.)
     assert resp.status_code == 202, resp.text
     assert resp.json()["is_global"] is True
     assert len(fake_queue.enqueued) == 1
+
+
+@pytest.mark.asyncio
+async def test_upload_is_global_forced_false_in_private_space(
+    api_client, db_session, fake_queue, upload_dir
+):
+    # Per-document visibility (DECISIONS D2): in a PRIVATE space every document is
+    # private, so an is_global=true request is silently forced to False.
+    _, subject, headers = await _make_user_and_subject(db_session, subject_global=False)
+
+    pdf = _make_pdf_bytes(pages=1)
+    files = {"file": ("notes.pdf", io.BytesIO(pdf), "application/pdf")}
+    resp = await api_client.post(
+        f"/api/v1/subjects/{subject.id}/documents",
+        files=files,
+        data={"is_global": "true"},
+        headers=headers,
+    )
+
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["is_global"] is False
+    assert len(fake_queue.enqueued) == 1
+
+
+# --- Multi-format upload (DECISIONS D7 / CONTRACTS C5) ----------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "filename,content,expected_type,expected_ext",
+    [
+        ("notes.md", _MD_BYTES, "markdown", ".md"),
+        ("notes.markdown", _MD_BYTES, "markdown", ".markdown"),
+        ("notes.txt", _TXT_BYTES, "text", ".txt"),
+        ("scan.png", _PNG_BYTES, "image", ".png"),
+        ("scan.jpg", _JPEG_BYTES, "image", ".jpg"),
+        ("scan.jpeg", _JPEG_BYTES, "image", ".jpeg"),
+        ("scan.webp", _WEBP_BYTES, "image", ".webp"),
+    ],
+)
+async def test_upload_accepts_each_format(
+    api_client,
+    db_session,
+    fake_queue,
+    upload_dir,
+    filename,
+    content,
+    expected_type,
+    expected_ext,
+):
+    _, subject, headers = await _make_user_and_subject(db_session)
+
+    files = {"file": (filename, io.BytesIO(content), "application/octet-stream")}
+    resp = await api_client.post(
+        f"/api/v1/subjects/{subject.id}/documents", files=files, headers=headers
+    )
+
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["file_type"] == expected_type
+    assert body["filename"] == filename
+    # Non-PDF formats are a single unit (no PyMuPDF probe).
+    assert body["total_pages"] == 1
+    assert body["page_count"] == 1
+    assert body["status"] == "pending"
+    assert len(fake_queue.enqueued) == 1
+
+    # Stored under a uuid name preserving the REAL extension (not the client name).
+    stored = list((upload_dir / str(subject.id)).glob(f"*{expected_ext}"))
+    assert len(stored) == 1
+    assert stored[0].name != filename
+
+
+@pytest.mark.asyncio
+async def test_upload_unsupported_extension_rejected_400(
+    api_client, db_session, fake_queue, upload_dir
+):
+    _, subject, headers = await _make_user_and_subject(db_session)
+
+    files = {"file": ("malware.exe", io.BytesIO(b"MZ\x00\x00"), "application/octet-stream")}
+    resp = await api_client.post(
+        f"/api/v1/subjects/{subject.id}/documents", files=files, headers=headers
+    )
+
+    assert resp.status_code == 400
+    assert fake_queue.enqueued == []
+    # Nothing written to disk.
+    assert list((upload_dir / str(subject.id)).glob("*")) == [] or not (
+        upload_dir / str(subject.id)
+    ).exists()
+
+
+@pytest.mark.asyncio
+async def test_upload_image_bad_magic_rejected_422(
+    api_client, db_session, fake_queue, upload_dir
+):
+    _, subject, headers = await _make_user_and_subject(db_session)
+
+    # .png extension but the bytes are not a PNG (wrong magic).
+    files = {"file": ("fake.png", io.BytesIO(b"GIF89a not a png"), "image/png")}
+    resp = await api_client.post(
+        f"/api/v1/subjects/{subject.id}/documents", files=files, headers=headers
+    )
+
+    assert resp.status_code == 422
+    assert fake_queue.enqueued == []
+    assert list((upload_dir / str(subject.id)).glob("*.png")) == []
+
+
+@pytest.mark.asyncio
+async def test_upload_text_invalid_utf8_rejected_422(
+    api_client, db_session, fake_queue, upload_dir
+):
+    _, subject, headers = await _make_user_and_subject(db_session)
+
+    # A .txt whose bytes are not valid UTF-8 (0xFF is never a valid start byte).
+    files = {"file": ("bad.txt", io.BytesIO(b"ok then \xff\xfe broken"), "text/plain")}
+    resp = await api_client.post(
+        f"/api/v1/subjects/{subject.id}/documents", files=files, headers=headers
+    )
+
+    assert resp.status_code == 422
+    assert fake_queue.enqueued == []
+    assert list((upload_dir / str(subject.id)).glob("*.txt")) == []
+
+
+@pytest.mark.asyncio
+async def test_list_documents_per_doc_visibility_in_public_space(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """List filters "Only me" docs for non-members of a public space (D2/C5)."""
+    from app.models.document import Document, IngestionStatus
+    from app.models.subject_member import SubjectMember
+
+    owner, subject, owner_headers = await _make_user_and_subject(
+        db_session, subject_global=True
+    )
+    shared = Document(
+        subject_id=subject.id, filename="shared.pdf", file_path="/tmp/s.pdf",
+        total_pages=1, owner_id=owner.id, is_global=True,
+        status=IngestionStatus.COMPLETED,
+    )
+    private = Document(
+        subject_id=subject.id, filename="private.pdf", file_path="/tmp/p.pdf",
+        total_pages=1, owner_id=owner.id, is_global=False,
+        status=IngestionStatus.COMPLETED,
+    )
+    db_session.add_all([shared, private])
+    await db_session.commit()
+    await db_session.refresh(shared)
+    await db_session.refresh(private)
+
+    # Owner sees BOTH documents.
+    r = await api_client.get(
+        f"/api/v1/subjects/{subject.id}/documents", headers=owner_headers
+    )
+    assert r.status_code == 200
+    assert {d["id"] for d in r.json()["documents"]} == {shared.id, private.id}
+
+    # A non-member community user sees ONLY the shared doc.
+    n = next(_UNIQ)
+    stranger = User(email=f"stranger{n}@example.com", hashed_password="x")
+    db_session.add(stranger)
+    await db_session.commit()
+    stranger_headers = {
+        "Authorization": f"Bearer {create_access_token(stranger.id)}"
+    }
+    r2 = await api_client.get(
+        f"/api/v1/subjects/{subject.id}/documents", headers=stranger_headers
+    )
+    assert r2.status_code == 200
+    assert {d["id"] for d in r2.json()["documents"]} == {shared.id}
+
+    # An explicit member sees BOTH again.
+    member = User(email=f"member{n}@example.com", hashed_password="x")
+    db_session.add(member)
+    await db_session.flush()
+    db_session.add(SubjectMember(subject_id=subject.id, user_id=member.id))
+    await db_session.commit()
+    member_headers = {"Authorization": f"Bearer {create_access_token(member.id)}"}
+    r3 = await api_client.get(
+        f"/api/v1/subjects/{subject.id}/documents", headers=member_headers
+    )
+    assert r3.status_code == 200
+    assert {d["id"] for d in r3.json()["documents"]} == {shared.id, private.id}
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """Documents API router — upload, list, serve PDFs/page images (auth-protected)."""
 
 import asyncio
+import codecs
 import logging
 import uuid
 from pathlib import Path
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser
 from app.core.config import get_settings
 from app.db.session import get_session
-from app.models.document import Document, IngestionStatus
+from app.models.document import Document, FileType, IngestionStatus
 from app.models.folder import Folder
 from app.schemas.document import (
     DocumentListResponse,
@@ -27,6 +28,7 @@ from app.services.access import (
     require_document_owner,
     require_subject_access,
     require_user_gemini_key,
+    visible_document_ids,
 )
 from app.services.ingestion.pdf_renderer import PdfRenderer
 from app.services.ingestion.pipeline import (
@@ -34,34 +36,72 @@ from app.services.ingestion.pipeline import (
     delete_document_chunks,
 )
 from app.services.ingestion.queue import get_ingestion_queue
+from app.services.ingestion.strategies import image_mime_for_path
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 UPLOAD_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads"
 
-#: PDF magic bytes — first 5 bytes of a valid PDF are ``%PDF-``.
-_PDF_MAGIC = b"%PDF-"
 #: Size of chunks read while streaming an upload to disk.
 _UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
+#: Accepted upload extension (lower-case) -> ``FileType`` (DECISIONS D7 / C5).
+_EXT_TO_FILE_TYPE = {
+    ".pdf": FileType.PDF,
+    ".md": FileType.MARKDOWN,
+    ".markdown": FileType.MARKDOWN,
+    ".txt": FileType.TEXT,
+    ".png": FileType.IMAGE,
+    ".jpg": FileType.IMAGE,
+    ".jpeg": FileType.IMAGE,
+    ".webp": FileType.IMAGE,
+}
+
+_UNSUPPORTED_TYPE_DETAIL = (
+    "Unsupported file type. Allowed: PDF, Markdown, TXT, PNG, JPG, WebP"
+)
+
+#: Per-format leading magic bytes for binary uploads. Text/markdown are absent
+#: here — they are validated by UTF-8 decodability instead (see below).
+_PDF_MAGIC = b"%PDF-"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _magic_ok(ext: str, header: bytes) -> bool:
+    """Return True if ``header`` matches the magic bytes expected for ``ext``."""
+    if ext == ".pdf":
+        return header.startswith(_PDF_MAGIC)
+    if ext == ".png":
+        return header.startswith(_PNG_MAGIC)
+    if ext in (".jpg", ".jpeg"):
+        return header.startswith(_JPEG_MAGIC)
+    if ext == ".webp":
+        # RIFF container tagged WEBP: "RIFF" <4-byte size> "WEBP".
+        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    return False
+
 
 async def _stream_upload_to_disk(
-    file: UploadFile, dest: Path, max_bytes: int
+    file: UploadFile, dest: Path, max_bytes: int, *, ext: str, file_type: str
 ) -> None:
-    """Stream ``file`` to ``dest`` in chunks, enforcing a size cap and PDF magic.
+    """Stream ``file`` to ``dest`` in chunks, enforcing size + per-format content.
 
-    Raises ``HTTPException`` (413 oversize / 422 not-a-PDF) *before* buffering
-    the whole file. Runs the blocking disk writes in a worker thread so the
-    event loop is never blocked. On any failure the partial file is removed.
+    Validation is parameterized by ``file_type``/``ext``:
+    - binary formats (pdf, png, jpg/jpeg, webp) must start with their magic
+      bytes (checked on the first chunk) -> 422 on mismatch;
+    - text/markdown carry no magic, so the byte stream must decode as UTF-8
+      (checked incrementally across chunk boundaries) -> 422 on invalid UTF-8.
+
+    Raises ``HTTPException`` (413 oversize / 422 bad content / 422 empty) as soon
+    as the condition is detected, *before* buffering the whole file. Blocking
+    disk writes run in a worker thread so the event loop is never blocked. On any
+    failure the partial file is removed.
     """
-
-    def _validate_header(header: bytes) -> None:
-        if not header.startswith(_PDF_MAGIC):
-            raise HTTPException(
-                status_code=422,
-                detail="File content is not a valid PDF (missing %PDF- header)",
-            )
+    is_text = file_type in (FileType.TEXT, FileType.MARKDOWN)
+    # Incremental UTF-8 decoder tolerates multi-byte chars split across chunks.
+    decoder = codecs.getincrementaldecoder("utf-8")() if is_text else None
 
     total = 0
     first_chunk = True
@@ -71,9 +111,20 @@ async def _stream_upload_to_disk(
             chunk = await file.read(_UPLOAD_CHUNK_SIZE)
             if not chunk:
                 break
-            if first_chunk:
-                _validate_header(chunk[: len(_PDF_MAGIC)])
-                first_chunk = False
+            if first_chunk and not is_text and not _magic_ok(ext, chunk):
+                raise HTTPException(
+                    status_code=422,
+                    detail="File content does not match its extension",
+                )
+            first_chunk = False
+            if decoder is not None:
+                try:
+                    decoder.decode(chunk)
+                except UnicodeDecodeError:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Text file is not valid UTF-8",
+                    )
             total += len(chunk)
             if total > max_bytes:
                 raise HTTPException(
@@ -85,8 +136,16 @@ async def _stream_upload_to_disk(
                 )
             await asyncio.to_thread(handle.write, chunk)
         if first_chunk:
-            # Empty upload never hit the header check.
+            # Empty upload never hit the content check.
             raise HTTPException(status_code=422, detail="Uploaded file is empty")
+        if decoder is not None:
+            # Flush: a trailing truncated multi-byte sequence is invalid UTF-8.
+            try:
+                decoder.decode(b"", final=True)
+            except UnicodeDecodeError:
+                raise HTTPException(
+                    status_code=422, detail="Text file is not valid UTF-8"
+                )
     except BaseException:
         await asyncio.to_thread(handle.close)
         _safe_unlink(dest)
@@ -102,6 +161,38 @@ def _safe_unlink(path: Path) -> None:
             path.unlink()
     except OSError:  # pragma: no cover - best-effort cleanup
         logger.warning("Could not remove file %s", path)
+
+
+async def _probe_pdf_page_count(stored_path: Path, settings) -> int:
+    """Open a stored PDF with PyMuPDF and return its page count (PDF-only).
+
+    Enforces ``1 <= pages <= MAX_PDF_PAGES``; on a corrupt/unreadable or
+    out-of-range PDF it removes the stored file and raises 422/413. Offloaded to
+    a worker thread (PyMuPDF is a blocking C call).
+    """
+    renderer = PdfRenderer()
+    try:
+        page_count = await asyncio.to_thread(
+            renderer.get_page_count, str(stored_path)
+        )
+    except Exception:  # noqa: BLE001 - corrupt/unreadable PDF
+        _safe_unlink(stored_path)
+        raise HTTPException(
+            status_code=422, detail="Could not read the PDF (file may be corrupt)"
+        )
+    if page_count < 1:
+        _safe_unlink(stored_path)
+        raise HTTPException(status_code=422, detail="PDF has no pages")
+    if page_count > settings.max_pdf_pages:
+        _safe_unlink(stored_path)
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"PDF has {page_count} pages, exceeding the limit of "
+                f"{settings.max_pdf_pages}"
+            ),
+        )
+    return page_count
 
 
 async def _require_folder_in_subject(
@@ -125,8 +216,13 @@ async def list_documents(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """List all documents for an accessible subject."""
-    await require_subject_access(session, subject_id=subject_id, user=user)
+    """List documents for an accessible subject, filtered by per-doc visibility.
+
+    Owners/members see every document; a community member browsing a *public*
+    space sees only its ``is_global`` ("Shared") documents — never another
+    user's "Only me" materials (DECISIONS D2 / CONTRACTS C5).
+    """
+    subject = await require_subject_access(session, subject_id=subject_id, user=user)
 
     result = await session.execute(
         select(Document)
@@ -134,6 +230,13 @@ async def list_documents(
         .order_by(Document.uploaded_at.desc())
     )
     docs = result.scalars().all()
+
+    # None => no restriction (owner/member); a list => only those ids are visible.
+    allowed = await visible_document_ids(session, subject, user.id)
+    if allowed is not None:
+        allowed_set = set(allowed)
+        docs = [d for d in docs if d.id in allowed_set]
+
     return DocumentListResponse(
         documents=[DocumentResponse.model_validate(d) for d in docs]
     )
@@ -153,72 +256,76 @@ async def upload_document(
     session: AsyncSession = Depends(get_session),
 ):
     """
-    Upload a PDF and queue it for background ingestion.
+    Upload a document (PDF, Markdown, TXT, or image) and queue it for ingestion.
 
     Requires the subject to be accessible AND the caller to have a Gemini key.
     Returns **202 Accepted** with the created ``DocumentResponse`` (status
-    ``pending``) immediately; the render -> vision chunk -> embed -> store
-    pipeline runs in a background worker. Poll ``GET /documents/{id}/status``.
-    Optionally drops the file directly into ``folder_id`` (must be same-subject).
+    ``pending``) immediately; the per-format ingestion pipeline runs in a
+    background worker. Poll ``GET /documents/{id}/status``. Optionally drops the
+    file directly into ``folder_id`` (must be same-subject).
 
-    Hardening: the client filename is never used for storage (a ``uuid4`` name is
-    used, killing path traversal and same-name overwrites); content is validated
-    by extension AND ``%PDF-`` magic bytes; size is capped mid-stream
-    (``MAX_UPLOAD_SIZE_MB``) and page count after opening (``MAX_PDF_PAGES``).
+    Accepted extensions map to a ``file_type`` (DECISIONS D7): ``.pdf`` -> pdf;
+    ``.md``/``.markdown`` -> markdown; ``.txt`` -> text; ``.png``/``.jpg``/
+    ``.jpeg``/``.webp`` -> image. Unknown -> 400.
+
+    ``is_global`` is honored ONLY when the parent space is public; in a private
+    space it is forced ``False`` (per-document visibility, DECISIONS D2).
+
+    Hardening: the client filename is never used for storage (a ``uuid4`` name +
+    the real extension is used, killing path traversal and same-name overwrites);
+    content is validated by extension AND per-format magic bytes (text/markdown
+    by UTF-8 decodability); size is capped mid-stream (``MAX_UPLOAD_SIZE_MB``) and
+    PDF page count after opening (``MAX_PDF_PAGES``; non-PDFs are a single unit).
     """
     settings = get_settings()
 
     # Enforce subject access and per-user Gemini key before doing any work.
-    await require_subject_access(session, subject_id=subject_id, user=user)
+    subject = await require_subject_access(session, subject_id=subject_id, user=user)
     user_api_key = require_user_gemini_key(user)
 
-    # Only admins may publish a document globally (Session 1's unified helper).
-    # A non-admin setting is_global=True gets 403; falsy is_global is always OK.
-    ensure_can_set_global(user, is_global)
+    # Per-document visibility (DECISIONS D2): only honor is_global inside a PUBLIC
+    # space; in a private space every document is private, so force it False.
+    effective_is_global = bool(is_global) and bool(subject.is_global)
+    # Publishing is open to any owner (ensure_can_set_global is a no-op now, but
+    # kept as the single documented publish gate for future moderation).
+    ensure_can_set_global(user, effective_is_global)
 
     if folder_id is not None:
         await _require_folder_in_subject(
             session, folder_id=folder_id, subject_id=subject_id
         )
 
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are accepted")
+    # Map the extension (case-insensitive) -> file_type; unknown -> 400.
+    if not file.filename:
+        raise HTTPException(status_code=400, detail=_UNSUPPORTED_TYPE_DETAIL)
+    ext = Path(file.filename).suffix.lower()
+    file_type = _EXT_TO_FILE_TYPE.get(ext)
+    if file_type is None:
+        raise HTTPException(status_code=400, detail=_UNSUPPORTED_TYPE_DETAIL)
 
-    # Store under a random uuid name — NEVER the client filename. This kills the
-    # path-traversal vector AND the silent same-name overwrite/shared-file bug.
+    # Store under a random uuid name — NEVER the client filename (kills path
+    # traversal + same-name overwrite) — but PRESERVE the real extension so the
+    # ingester + file server can key off it.
     subject_dir = UPLOAD_DIR / str(subject_id)
     subject_dir.mkdir(parents=True, exist_ok=True)
-    stored_path = subject_dir / f"{uuid.uuid4().hex}.pdf"
+    stored_path = subject_dir / f"{uuid.uuid4().hex}{ext}"
 
     max_bytes = settings.max_upload_size_mb * 1024 * 1024
-    # Streams to disk with size + magic-byte checks; cleans up on failure.
-    await _stream_upload_to_disk(file, stored_path, max_bytes)
+    # Streams to disk with size + per-format content checks; cleans up on failure.
+    await _stream_upload_to_disk(
+        file, stored_path, max_bytes, ext=ext, file_type=file_type
+    )
 
-    # Validate page count by opening with PyMuPDF (offloaded — blocking C call).
-    renderer = PdfRenderer()
-    try:
-        page_count = await asyncio.to_thread(
-            renderer.get_page_count, str(stored_path)
-        )
-    except Exception:  # noqa: BLE001 - corrupt/unreadable PDF
-        _safe_unlink(stored_path)
-        raise HTTPException(
-            status_code=422, detail="Could not read the PDF (file may be corrupt)"
-        )
-    if page_count < 1:
-        _safe_unlink(stored_path)
-        raise HTTPException(status_code=422, detail="PDF has no pages")
-    if page_count > settings.max_pdf_pages:
-        _safe_unlink(stored_path)
-        raise HTTPException(
-            status_code=413,
-            detail=(
-                f"PDF has {page_count} pages, exceeding the limit of "
-                f"{settings.max_pdf_pages}"
-            ),
-        )
+    # PDFs are probed for their page count (bounded by MAX_PDF_PAGES); every other
+    # format is a single non-paginated unit (total_pages = page_count = 1).
+    if file_type == FileType.PDF:
+        page_count = await _probe_pdf_page_count(stored_path, settings)
+    else:
+        page_count = 1
 
-    logger.info("Saved PDF to %s (%d pages)", stored_path, page_count)
+    logger.info(
+        "Saved %s document to %s (%d unit(s))", file_type, stored_path, page_count
+    )
 
     # Create the pending Document (display name = original filename), commit,
     # then enqueue. If enqueue fails, roll back and delete the file (no orphans).
@@ -227,10 +334,11 @@ async def upload_document(
         folder_id=folder_id,
         filename=file.filename,
         file_path=str(stored_path),
+        file_type=file_type,
         total_pages=page_count,
         page_count=page_count,
         owner_id=user.id,
-        is_global=is_global,
+        is_global=effective_is_global,
         status=IngestionStatus.PENDING,
         pages_processed=0,
     )
@@ -378,13 +486,35 @@ async def _require_document_owner_or_admin(
     return document
 
 
+def _media_type_for(document: Document) -> str:
+    """Response ``media_type`` for serving a document's raw file, by file_type.
+
+    Text/markdown carry an explicit UTF-8 charset so the viewer decodes them
+    correctly; images use their real mime (png/jpeg/webp); PDFs and any unknown
+    type fall back to ``application/pdf``.
+    """
+    ft = document.file_type
+    if ft == FileType.MARKDOWN:
+        return "text/markdown; charset=utf-8"
+    if ft == FileType.TEXT:
+        return "text/plain; charset=utf-8"
+    if ft == FileType.IMAGE:
+        return image_mime_for_path(document.file_path)
+    return "application/pdf"
+
+
 @router.get("/documents/{document_id}/file")
 async def serve_document_file(
     document_id: int,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Serve the raw PDF file for the frontend PDF viewer (document access required)."""
+    """Serve a document's raw file for the frontend viewer (access required).
+
+    ``media_type`` is derived from the document's ``file_type`` (pdf / markdown /
+    text / image). Served **inline** (not an attachment) so the viewer can render
+    it in place; the frontend fetches it as an authenticated blob regardless.
+    """
     document = await require_document_access(session, document_id, user)
 
     file_path = Path(document.file_path)
@@ -393,8 +523,9 @@ async def serve_document_file(
 
     return FileResponse(
         path=str(file_path),
-        media_type="application/pdf",
+        media_type=_media_type_for(document),
         filename=document.filename,
+        content_disposition_type="inline",
     )
 
 
@@ -405,8 +536,18 @@ async def serve_page_image(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Serve a single PDF page rendered as PNG (document access required)."""
+    """Serve a single PDF page rendered as PNG (PDF only; access required).
+
+    Page images exist only for PDFs; a non-PDF document returns 400 (the viewer
+    renders those formats directly and never calls this endpoint).
+    """
     document = await require_document_access(session, document_id, user)
+
+    if document.file_type != FileType.PDF:
+        raise HTTPException(
+            status_code=400,
+            detail="Page images are only available for PDF documents",
+        )
 
     if page_number < 0 or page_number >= document.total_pages:
         raise HTTPException(status_code=400, detail="Invalid page number")

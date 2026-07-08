@@ -141,9 +141,15 @@ Rules:
         gemini_client: Optional[GeminiClient] = None,
         api_key: Optional[str] = None,
         max_attempts: int = 3,
+        mime_type: str = "image/png",
     ):
         self.client = gemini_client or GeminiClient(api_key=api_key)
         self.max_attempts = max_attempts
+        # MIME type of the bytes handed to ``extract_chunks``. Defaults to
+        # ``image/png`` (the format ``PdfRenderer`` produces for PDF pages);
+        # Session 3's image ingestion passes the uploaded image's real type
+        # (image/jpeg, image/webp, …) so Gemini receives a correctly-tagged part.
+        self.mime_type = mime_type
 
     async def extract_chunks(self, page_image: bytes, page_number: int) -> PageChunks:
         """
@@ -197,7 +203,7 @@ Rules:
         prompt = self.EXTRACTION_PROMPT.format(page_number=page_number)
 
         # Build multimodal content: image + text prompt
-        image_part = types.Part.from_bytes(data=page_image, mime_type="image/png")
+        image_part = types.Part.from_bytes(data=page_image, mime_type=self.mime_type)
         text_part = types.Part.from_text(text=prompt)
 
         config = types.GenerateContentConfig(

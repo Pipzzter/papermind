@@ -18,6 +18,12 @@ const props = withDefaults(
     required?: boolean
     disabled?: boolean
     hint?: string
+    /**
+     * Field-level validation error (e.g. a 422 mapped to this field). When set,
+     * the input gets aria-invalid + error styling and this message renders
+     * below it, wired via aria-describedby. Omit/empty for the normal state.
+     */
+    error?: string
   }>(),
   {
     type: 'text',
@@ -27,6 +33,7 @@ const props = withDefaults(
     required: false,
     disabled: false,
     hint: undefined,
+    error: undefined,
   },
 )
 
@@ -39,6 +46,17 @@ const isPassword = computed(() => props.type === 'password')
 const effectiveType = computed(() =>
   isPassword.value && revealed.value ? 'text' : props.type,
 )
+
+const hasError = computed(() => !!props.error)
+/**
+ * Points aria-describedby at the error message when present, otherwise the hint
+ * (only referencing an id that is actually rendered in the DOM).
+ */
+const describedBy = computed(() => {
+  if (hasError.value) return `${props.id}-error`
+  if (props.hint) return `${props.id}-hint`
+  return undefined
+})
 
 function onInput(e: Event) {
   emit('update:modelValue', (e.target as HTMLInputElement).value)
@@ -65,8 +83,16 @@ function onInput(e: Event) {
         :autocomplete="autocomplete"
         :required="required"
         :disabled="disabled"
-        class="w-full rounded-xl2 border border-line bg-surface-soft py-2.5 text-sm text-ink shadow-soft transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-        :class="[icon ? 'pl-9' : 'pl-3.5', isPassword ? 'pr-10' : 'pr-3.5']"
+        :aria-invalid="hasError ? 'true' : undefined"
+        :aria-describedby="describedBy"
+        class="w-full rounded-xl2 border bg-surface-soft py-2.5 text-sm text-ink shadow-soft transition-colors placeholder:text-ink-faint focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        :class="[
+          icon ? 'pl-9' : 'pl-3.5',
+          isPassword ? 'pr-10' : 'pr-3.5',
+          hasError
+            ? 'border-danger focus:border-danger'
+            : 'border-line hover:border-line-strong focus:border-accent',
+        ]"
         @input="onInput"
       />
       <button
@@ -80,6 +106,17 @@ function onInput(e: Event) {
         <AppIcon :name="revealed ? 'eye-off' : 'eye'" class="h-4 w-4" />
       </button>
     </div>
-    <p v-if="hint" class="mt-1.5 text-xs text-ink-muted">{{ hint }}</p>
+    <p
+      v-if="hasError"
+      :id="`${id}-error`"
+      class="mt-1.5 flex items-center gap-1 text-xs text-danger"
+      role="alert"
+    >
+      <AppIcon name="alert" class="h-3.5 w-3.5 shrink-0" />
+      <span>{{ error }}</span>
+    </p>
+    <p v-else-if="hint" :id="`${id}-hint`" class="mt-1.5 text-xs text-ink-muted">
+      {{ hint }}
+    </p>
   </div>
 </template>

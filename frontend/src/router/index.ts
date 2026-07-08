@@ -8,55 +8,61 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: () => import('@/pages/LoginPage.vue'),
-      meta: { public: true },
+      meta: { public: true, title: 'Sign in' },
     },
     {
       path: '/register',
       name: 'register',
       component: () => import('@/pages/RegisterPage.vue'),
-      meta: { public: true },
+      meta: { public: true, title: 'Create account' },
     },
     {
       path: '/forgot-password',
       name: 'forgot-password',
       component: () => import('@/pages/ForgotPasswordPage.vue'),
-      meta: { public: true },
+      meta: { public: true, title: 'Forgot password' },
     },
     {
       path: '/reset-password',
       name: 'reset-password',
       component: () => import('@/pages/ResetPasswordPage.vue'),
-      meta: { public: true },
+      meta: { public: true, title: 'Reset password' },
     },
     {
       path: '/',
       name: 'home',
       component: () => import('@/pages/HomePage.vue'),
+      meta: { title: 'Home' },
     },
     {
       path: '/library',
       name: 'library',
       component: () => import('@/pages/LibraryPage.vue'),
+      meta: { title: 'Library' },
     },
     {
       path: '/profile',
       name: 'profile',
       component: () => import('@/pages/ProfilePage.vue'),
+      meta: { title: 'Profile' },
     },
     {
       path: '/chat',
       name: 'chat',
       component: () => import('@/pages/ChatPage.vue'),
+      meta: { title: 'Chat' },
     },
     {
       path: '/chat/:subjectSlug',
       name: 'chat-subject',
       component: () => import('@/pages/ChatPage.vue'),
+      meta: { title: 'Chat' },
     },
     {
       path: '/study/:subjectSlug?',
       name: 'study',
       component: () => import('@/pages/StudyPage.vue'),
+      meta: { title: 'Study' },
     },
     {
       // Catch-all 404 for unknown URLs (previously rendered blank). The guard
@@ -65,6 +71,7 @@ const router = createRouter({
       path: '/:pathMatch(.*)*',
       name: 'not-found',
       component: () => import('@/pages/NotFoundPage.vue'),
+      meta: { title: 'Not found' },
     },
   ],
 })
@@ -92,6 +99,16 @@ router.beforeEach((to) => {
   }
 
   return true
+})
+
+/**
+ * Per-route document title. Each route sets `meta.title`; we suffix the app
+ * name, avoiding a doubled "PaperMind" when a title is missing (the root/brand
+ * case just shows "PaperMind").
+ */
+router.afterEach((to) => {
+  const title = to.meta.title as string | undefined
+  document.title = title ? `${title} · PaperMind` : 'PaperMind'
 })
 
 export default router

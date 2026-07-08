@@ -2,6 +2,12 @@ export interface User {
   id: number
   email: string
   full_name: string | null
+  /**
+   * Profile picture URL. Set for Google-linked accounts (Google's picture);
+   * null for password users, who render their initial via UserAvatar. Added in
+   * the v2 pivot (Session 0) — see backend UserProfile.avatar_url.
+   */
+  avatar_url: string | null
   has_gemini_key: boolean
   /** Whether this user is an administrator (may publish globally, delete any subject). */
   is_admin: boolean

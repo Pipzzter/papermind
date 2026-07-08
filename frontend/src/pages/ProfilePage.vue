@@ -2,10 +2,10 @@
 import { ref, onMounted, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { subjectsApi, usersApi } from '@/api/services'
-import { userInitial as computeUserInitial } from '@/utils/userInitial'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 import SubjectMembers from '@/components/profile/SubjectMembers.vue'
 import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
 
@@ -97,8 +97,6 @@ function onSubjectUpdated(updated: Subject) {
 function onSubjectDeleted(subjectId: number) {
   subjects.value = subjects.value.filter((s) => s.id !== subjectId)
 }
-
-const userInitial = computed(() => computeUserInitial(auth.user))
 </script>
 
 <template>
@@ -120,11 +118,7 @@ const userInitial = computed(() => computeUserInitial(auth.user))
           Account
         </h2>
         <div class="mt-5 flex items-center gap-4">
-          <span
-            class="grid h-14 w-14 shrink-0 place-items-center rounded-2xl accent-gradient text-xl font-bold text-white shadow-glow ring-1 ring-white/10"
-          >
-            {{ userInitial }}
-          </span>
+          <UserAvatar :user="auth.user" size="lg" />
           <div class="min-w-0">
             <div v-if="auth.user?.full_name" class="truncate text-base font-semibold text-ink">
               {{ auth.user.full_name }}

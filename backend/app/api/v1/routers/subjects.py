@@ -163,37 +163,48 @@ async def list_public_subjects(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """List ALL global subjects for discovery on the public knowledge page.
+    """List ALL global subjects for discovery on the community page.
 
     Includes subjects the caller owns or has subscribed to; the ``is_owner`` and
     ``is_subscribed`` flags let the frontend label them appropriately.
+
+    Document / member counts and the caller's membership are all computed in a
+    SINGLE query via grouped subqueries — the same pattern as ``list_subjects``.
+    (Previously ``member_count`` was fetched per row, an N+1; see CONTRACTS C4.)
     """
-    member_rows = await session.execute(
-        select(SubjectMember.subject_id).where(SubjectMember.user_id == user.id)
+    doc_counts = _document_count_subquery()
+    member_counts = _member_count_subquery()
+    # LEFT JOIN this user's membership so ``is_subscribed`` comes back in the
+    # same query instead of a separate per-request lookup.
+    my_membership = (
+        select(SubjectMember.subject_id)
+        .where(SubjectMember.user_id == user.id)
+        .subquery()
     )
-    member_subject_ids = {row[0] for row in member_rows.all()}
 
     result = await session.execute(
         select(
             Subject,
-            func.count(Document.id).label("document_count"),
+            func.coalesce(doc_counts.c.document_count, 0),
+            func.coalesce(member_counts.c.member_count, 0),
+            my_membership.c.subject_id.isnot(None),
         )
-        .outerjoin(Document, Document.subject_id == Subject.id)
+        .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
+        .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
+        .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
         .where(Subject.is_global.is_(True))
-        .group_by(Subject.id)
         .order_by(Subject.name)
     )
-    rows = result.all()
 
     subjects = [
         _to_response(
             subject,
             document_count=doc_count,
-            member_count=await _member_count(session, subject.id),
+            member_count=member_count,
             user=user,
-            is_subscribed=subject.id in member_subject_ids,
+            is_subscribed=is_member,
         )
-        for subject, doc_count in rows
+        for subject, doc_count, member_count, is_member in result.all()
     ]
 
     return SubjectListResponse(subjects=subjects)
@@ -207,8 +218,9 @@ async def create_subject(
 ):
     """Create a new subject owned by the current user.
 
-    Only admins may create a *global* (publicly discoverable) subject; a
-    non-admin passing ``is_global=True`` gets 403.
+    Since the v2 pivot (DECISIONS D2) any owner may publish their own space, so
+    ``is_global=True`` is accepted from any user (``ensure_can_set_global`` is a
+    no-op guard kept for a future moderation hook).
     """
     ensure_can_set_global(user, data.is_global)
 
@@ -218,7 +230,7 @@ async def create_subject(
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Subject with this slug already exists",
+            detail="A space with this URL slug already exists",
         )
 
     subject = Subject(
@@ -237,7 +249,7 @@ async def create_subject(
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Subject with this slug already exists",
+            detail="A space with this URL slug already exists",
         ) from exc
     await session.refresh(subject)
 
@@ -268,7 +280,7 @@ async def update_subject(
         name = updates["name"]
         if name is None or not name.strip():
             raise HTTPException(
-                status_code=422, detail="Subject name cannot be empty"
+                status_code=422, detail="Space name cannot be empty"
             )
         subject.name = name
 
@@ -278,7 +290,9 @@ async def update_subject(
 
     if "is_global" in updates:
         new_is_global = bool(updates["is_global"])
-        # Only admins may toggle a subject's global visibility. Re-applying the
+        # Publishing is open to owners since the v2 pivot (DECISIONS D2); the
+        # owner check already ran above via ``require_subject_owner``.
+        # ``ensure_can_set_global`` is a retained no-op guard. Re-applying the
         # current value is a no-op and always allowed.
         if new_is_global != subject.is_global:
             ensure_can_set_global(user, new_is_global)
@@ -315,7 +329,7 @@ async def delete_subject(
     if subject.owner_id != user.id and not getattr(user, "is_admin", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the subject owner or an administrator can delete it",
+            detail="Only the space owner or an administrator can delete it",
         )
 
     # Remove DB rows first (cascades to documents/chunks/conversations/members).
@@ -372,11 +386,11 @@ async def subscribe_to_subject(
     if not subject.is_global:
         raise HTTPException(
             status_code=400,
-            detail="Only public subjects can be added to your knowledge",
+            detail="Only public spaces can be added to your library",
         )
     if subject.owner_id == user.id:
         raise HTTPException(
-            status_code=400, detail="You already own this subject"
+            status_code=400, detail="You already own this space"
         )
 
     if not await is_subject_member(session, subject_id, user.id):
@@ -403,7 +417,7 @@ async def unsubscribe_from_subject(
     if subject.owner_id == user.id:
         raise HTTPException(
             status_code=400,
-            detail="Owners cannot unsubscribe from their own subject",
+            detail="Owners cannot remove their own space from their library",
         )
 
     result = await session.execute(
@@ -461,7 +475,7 @@ async def add_member(
 
     if target.id == subject.owner_id:
         raise HTTPException(
-            status_code=409, detail="The owner already has access to this subject"
+            status_code=409, detail="The owner already has access to this space"
         )
 
     existing = await session.execute(

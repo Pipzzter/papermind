@@ -1,71 +1,87 @@
 <script setup lang="ts">
 /**
- * Knowledge Library
+ * Knowledge Library — the hub for every Space (Subject) the user can chat with.
  *
- * A personal hub for everything the user can chat with, split into three
- * stacked sections:
+ * Data comes from two endpoints, merged + deduped client-side (an owned-public
+ * space appears in both):
+ *   - subjectsApi.list()       -> the user's OWNED + SUBSCRIBED spaces.
+ *   - subjectsApi.listPublic() -> ALL public spaces (carries is_owner /
+ *                                 is_subscribed so we can label them).
  *
- *   1. "Your private knowledge"  — owned & not public.  Action: Make public.
- *   2. "Your public knowledge"   — owned & published.   Action: Make private.
- *   3. "Public knowledge"        — community subjects owned by others.
- *                                  Action: Add to my knowledge / Added + Remove.
- *
- * Data comes from two endpoints:
- *   - subjectsApi.list()       -> the user's OWNED + SUBSCRIBED subjects.
- *   - subjectsApi.listPublic() -> ALL public subjects (carries is_owner /
- *                                 is_subscribed so we can filter the community).
- *
- * Sections 1 & 2 partition `list()` by (is_owner && is_global); section 3 is the
- * non-owned slice of `listPublic()`. Mutations (make public/private, subscribe,
- * unsubscribe) re-fetch BOTH lists so items move between sections consistently —
- * e.g. publishing a private subject moves it from section 1 to section 2 and
- * makes it visible to the community. Per-card pending state disables the card's
- * buttons (with a spinner) while its request is in flight; errors surface in a
- * non-blocking banner.
+ * The merged list is filtered/sorted entirely client-side (see librarySpaces.ts)
+ * via the search/visibility/membership/has-docs/sort toolbar, then split into
+ * three presentational groups (private / public / community), each using ONE
+ * shared card. Cards are clickable → open the space in chat; the per-card action
+ * buttons (publish/unpublish/add/remove) stop propagation. Publishing is open to
+ * every owner (DECISIONS D2); publish + unpublish are wrapped in a consequence
+ * ConfirmModal, and action outcomes surface as toasts.
  */
-import { ref, onMounted, computed } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { subjectsApi } from '@/api/services'
 import { ApiError } from '@/api/client'
-import { useAuthStore } from '@/stores/auth'
+import { useToast } from '@/composables/useToast'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import AlertBanner from '@/components/ui/AlertBanner.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import LibrarySubjectCard from '@/components/home/LibrarySubjectCard.vue'
+import SpaceFilters from '@/components/home/SpaceFilters.vue'
+import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
+import {
+  DEFAULT_FILTERS,
+  mergeSpaces,
+  applyFilters,
+  groupSpaces,
+  hasActiveFilters,
+  type SpaceFilterState,
+} from '@/components/home/librarySpaces'
 
-const auth = useAuthStore()
+const toast = useToast()
 
-/** The user's owned + subscribed subjects (GET /subjects/). */
+/** The user's owned + subscribed spaces (GET /subjects/). */
 const mySubjects = ref<Subject[]>([])
-/** All public subjects (GET /subjects/public). */
+/** All public spaces (GET /subjects/public). */
 const publicSubjects = ref<Subject[]>([])
 
 const loading = ref(true)
 const loadError = ref('')
 
-// Ids of subjects whose action request is currently in flight.
+// Ids of spaces whose add/remove request is currently in flight.
 const pendingIds = ref<Set<number>>(new Set())
-// Non-blocking error from the most recent action attempt.
-const actionError = ref('')
-
 const isPending = (id: number) => pendingIds.value.has(id)
 
-// SECTION 1: owned, kept private.
-const privateOwned = computed(() =>
-  mySubjects.value.filter((s) => s.is_owner && !s.is_global),
-)
-// SECTION 2: owned, published to the community.
-const publicOwned = computed(() =>
-  mySubjects.value.filter((s) => s.is_owner && s.is_global),
-)
-// SECTION 3: public subjects owned by someone else (the community).
-const community = computed(() =>
-  publicSubjects.value.filter((s) => !s.is_owner),
-)
-// Count of community subjects the user has added.
+// Client-side search/filter/sort state, bound to <SpaceFilters>.
+const filters = reactive<SpaceFilterState>({ ...DEFAULT_FILTERS })
+
+// "New space" modal.
+const showCreate = ref(false)
+
+// Publish / unpublish consequence confirmation.
+const confirmState = ref<{ type: 'publish' | 'unpublish'; subject: Subject } | null>(null)
+const confirmLoading = ref(false)
+const confirmError = ref('')
+
+// --- Derived, filtered views ---------------------------------------------- //
+const allSpaces = computed(() => mergeSpaces(mySubjects.value, publicSubjects.value))
+const filteredSpaces = computed(() => applyFilters(allSpaces.value, filters))
+const groups = computed(() => groupSpaces(filteredSpaces.value))
+const totalCount = computed(() => allSpaces.value.length)
+const shownCount = computed(() => filteredSpaces.value.length)
+const hasAnySpaces = computed(() => totalCount.value > 0)
+const filtersActive = computed(() => hasActiveFilters(filters))
+/** Community spaces the user has added (across the unfiltered list). */
 const addedCount = computed(
-  () => community.value.filter((s) => s.is_subscribed).length,
+  () => allSpaces.value.filter((s) => !s.is_owner && s.is_subscribed).length,
 )
 
+const confirmMessage = computed(() => {
+  if (!confirmState.value) return ''
+  const n = confirmState.value.subject.name
+  return confirmState.value.type === 'publish'
+    ? `Publishing “${n}” makes it discoverable by everyone in the community. Documents you keep as “Only me” stay private. You can make it private again anytime.`
+    : `“${n}” will no longer be discoverable by the community. People who already added it keep their access. You can publish it again anytime.`
+})
+
+// --- Loading -------------------------------------------------------------- //
 async function loadAll() {
   loading.value = true
   loadError.value = ''
@@ -87,18 +103,9 @@ async function loadAll() {
 
 onMounted(loadAll)
 
-function setPending(id: number, on: boolean) {
-  // Replace the Set so Vue reactivity picks up the change.
-  const next = new Set(pendingIds.value)
-  if (on) next.add(id)
-  else next.delete(id)
-  pendingIds.value = next
-}
-
 /**
- * Re-fetch both lists WITHOUT toggling the full-page loading skeleton, so a
- * single card's action doesn't blank the whole page. Keeps every section in
- * sync after a mutation.
+ * Re-fetch both lists WITHOUT toggling the full-page skeleton, so a single
+ * action doesn't blank the page. Keeps every group in sync after a mutation.
  */
 async function refresh() {
   const [mine, pub] = await Promise.all([
@@ -109,49 +116,66 @@ async function refresh() {
   publicSubjects.value = pub.subjects
 }
 
-async function makePublic(subject: Subject) {
-  if (isPending(subject.id)) return
-  actionError.value = ''
-  setPending(subject.id, true)
+function setPending(id: number, on: boolean) {
+  const next = new Set(pendingIds.value)
+  if (on) next.add(id)
+  else next.delete(id)
+  pendingIds.value = next
+}
+
+// --- Publish / unpublish (confirm-backed) --------------------------------- //
+function requestPublish(subject: Subject) {
+  confirmError.value = ''
+  confirmState.value = { type: 'publish', subject }
+}
+function requestUnpublish(subject: Subject) {
+  confirmError.value = ''
+  confirmState.value = { type: 'unpublish', subject }
+}
+function cancelConfirm() {
+  if (confirmLoading.value) return
+  confirmState.value = null
+  confirmError.value = ''
+}
+
+async function onConfirm() {
+  if (!confirmState.value) return
+  const { type, subject } = confirmState.value
+  confirmLoading.value = true
+  confirmError.value = ''
   try {
-    await subjectsApi.makePublic(subject.id)
+    if (type === 'publish') {
+      await subjectsApi.makePublic(subject.id)
+      toast.success(`Published “${subject.name}” to the community`)
+    } else {
+      await subjectsApi.makePrivate(subject.id)
+      toast.success(`“${subject.name}” is now private`)
+    }
     await refresh()
+    confirmState.value = null
   } catch (e) {
-    console.error('Make public failed:', e)
-    actionError.value =
-      e instanceof ApiError ? e.message : `Couldn't publish “${subject.name}”. Please try again.`
+    // Keep the dialog open and show the reason inline so the user can retry.
+    confirmError.value =
+      e instanceof ApiError
+        ? e.message
+        : `Couldn't update “${subject.name}”. Please try again.`
   } finally {
-    setPending(subject.id, false)
+    confirmLoading.value = false
   }
 }
 
-async function makePrivate(subject: Subject) {
-  if (isPending(subject.id)) return
-  actionError.value = ''
-  setPending(subject.id, true)
-  try {
-    await subjectsApi.makePrivate(subject.id)
-    await refresh()
-  } catch (e) {
-    console.error('Make private failed:', e)
-    actionError.value =
-      e instanceof ApiError ? e.message : `Couldn't make “${subject.name}” private. Please try again.`
-  } finally {
-    setPending(subject.id, false)
-  }
-}
-
+// --- Add / remove community spaces (toast outcomes) ----------------------- //
 async function subscribe(subject: Subject) {
   if (isPending(subject.id) || subject.is_subscribed) return
-  actionError.value = ''
   setPending(subject.id, true)
   try {
     await subjectsApi.subscribe(subject.id)
     await refresh()
+    toast.success(`Added “${subject.name}” to your library`)
   } catch (e) {
-    console.error('Subscribe failed:', e)
-    actionError.value =
-      e instanceof ApiError ? e.message : `Couldn't add “${subject.name}”. Please try again.`
+    toast.error(
+      e instanceof ApiError ? e.message : `Couldn't add “${subject.name}”.`,
+    )
   } finally {
     setPending(subject.id, false)
   }
@@ -159,18 +183,34 @@ async function subscribe(subject: Subject) {
 
 async function unsubscribe(subject: Subject) {
   if (isPending(subject.id) || !subject.is_subscribed) return
-  actionError.value = ''
   setPending(subject.id, true)
   try {
     await subjectsApi.unsubscribe(subject.id)
     await refresh()
+    toast.success(`Removed “${subject.name}” from your library`)
   } catch (e) {
-    console.error('Unsubscribe failed:', e)
-    actionError.value =
-      e instanceof ApiError ? e.message : `Couldn't remove “${subject.name}”. Please try again.`
+    toast.error(
+      e instanceof ApiError ? e.message : `Couldn't remove “${subject.name}”.`,
+    )
   } finally {
     setPending(subject.id, false)
   }
+}
+
+// --- Create --------------------------------------------------------------- //
+async function onCreated(subject: Subject) {
+  showCreate.value = false
+  toast.success(`Created “${subject.name}”`)
+  await refresh()
+}
+
+function clearFilters() {
+  Object.assign(filters, {
+    search: DEFAULT_FILTERS.search,
+    visibility: DEFAULT_FILTERS.visibility,
+    membership: DEFAULT_FILTERS.membership,
+    hasDocuments: DEFAULT_FILTERS.hasDocuments,
+  })
 }
 </script>
 
@@ -186,16 +226,21 @@ async function unsubscribe(subject: Subject) {
         Your <span class="text-gradient">knowledge library</span>
       </h1>
       <p class="mx-auto mt-5 max-w-xl text-lg leading-relaxed text-ink-soft">
-        Manage what you keep private, publish subjects for the community, and add shared knowledge
-        from others — all in one place. Everything here is ready to chat with.
+        Every space you own or follow, in one place. Keep spaces private, publish them for the
+        whole community, or add spaces others have shared — all ready to chat with.
       </p>
+      <button
+        type="button"
+        class="btn-primary mx-auto mt-8 px-5 py-2.5 text-sm"
+        @click="showCreate = true"
+      >
+        <AppIcon name="plus" class="h-4 w-4" />
+        New space
+      </button>
     </section>
 
     <!-- ============================ CONTENT ============================ -->
-    <section class="mx-auto mt-14 max-w-6xl">
-      <!-- Action error (non-blocking) -->
-      <AlertBanner v-if="actionError" :message="actionError" variant="error" class="mb-6" />
-
+    <section class="mx-auto mt-12 max-w-6xl">
       <!-- Load error -->
       <div v-if="loadError" class="card flex flex-col items-center px-6 py-16 text-center">
         <span
@@ -212,7 +257,8 @@ async function unsubscribe(subject: Subject) {
       </div>
 
       <!-- Loading skeletons -->
-      <div v-else-if="loading" class="space-y-12">
+      <div v-else-if="loading" class="space-y-10">
+        <div class="h-24 animate-pulse rounded-2xl border border-line bg-surface/60" />
         <div v-for="block in 2" :key="block">
           <div class="mb-6 h-6 w-56 animate-pulse rounded-lg bg-surface/70" />
           <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -225,218 +271,229 @@ async function unsubscribe(subject: Subject) {
         </div>
       </div>
 
-      <!-- Sections -->
-      <div v-else class="space-y-14">
-        <!-- ===================== SECTION 1: PRIVATE ===================== -->
-        <section>
-          <header class="mb-6 flex flex-wrap items-end justify-between gap-3">
-            <div>
+      <!-- Empty library (no spaces at all) -->
+      <div
+        v-else-if="!hasAnySpaces"
+        class="card flex flex-col items-center px-6 py-16 text-center"
+      >
+        <span
+          class="grid h-14 w-14 place-items-center rounded-2xl border border-line bg-surface-strong text-accent-soft"
+        >
+          <AppIcon name="layers" class="h-7 w-7" />
+        </span>
+        <h3 class="mt-5 text-lg font-semibold text-ink">Your library is empty</h3>
+        <p class="mt-2 max-w-sm text-sm text-ink-muted">
+          Create your first space, add materials, and start chatting with them. You can publish a
+          space to the community whenever you're ready.
+        </p>
+        <button type="button" class="btn-primary mt-6 px-5 py-2.5 text-sm" @click="showCreate = true">
+          <AppIcon name="plus" class="h-4 w-4" />
+          Create your first space
+        </button>
+      </div>
+
+      <!-- Loaded: toolbar + grouped sections -->
+      <div v-else class="space-y-8">
+        <SpaceFilters
+          v-model:search="filters.search"
+          v-model:visibility="filters.visibility"
+          v-model:membership="filters.membership"
+          v-model:hasDocuments="filters.hasDocuments"
+          v-model:sort="filters.sort"
+          :total="totalCount"
+          :shown="shownCount"
+        />
+
+        <!-- No matches for the current filters -->
+        <div
+          v-if="shownCount === 0"
+          class="card flex flex-col items-center px-6 py-14 text-center"
+        >
+          <span
+            class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-surface-strong text-ink-muted"
+          >
+            <AppIcon name="search" class="h-6 w-6" />
+          </span>
+          <h3 class="mt-4 text-base font-semibold text-ink">No spaces match your filters</h3>
+          <p class="mt-1.5 max-w-sm text-sm text-ink-muted">
+            Try a different search or clear the filters to see everything again.
+          </p>
+          <button
+            v-if="filtersActive"
+            type="button"
+            class="btn-ghost mt-5 px-5 py-2.5 text-sm"
+            @click="clearFilters"
+          >
+            <AppIcon name="close" class="h-4 w-4" />
+            Clear filters
+          </button>
+        </div>
+
+        <template v-else>
+          <!-- ===================== PRIVATE (owned) ===================== -->
+          <section v-if="groups.privateOwned.length > 0">
+            <header class="mb-5">
               <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
                 <AppIcon name="lock" class="h-5 w-5 text-accent-soft" />
-                Your private knowledge
+                Your private spaces
                 <span
                   class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
                 >
-                  {{ privateOwned.length }}
+                  {{ groups.privateOwned.length }}
                 </span>
               </h2>
               <p class="mt-1.5 text-sm text-ink-muted">
-                Subjects only you can see. Publish one to share it with the community.
+                Only you and members you add can see these. Publish one to share it with the community.
               </p>
-            </div>
-          </header>
-
-          <div v-if="privateOwned.length > 0" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <LibrarySubjectCard
-              v-for="subject in privateOwned"
-              :key="subject.id"
-              :subject="subject"
-              badge="private"
-            >
-              <template #actions>
-                <!-- Publishing to the community is admin-only (backend enforces). -->
-                <button
-                  v-if="auth.isAdmin"
-                  type="button"
-                  class="btn-primary w-full justify-center px-3 py-2 text-sm"
-                  :disabled="isPending(subject.id)"
-                  @click="makePublic(subject)"
-                >
-                  <AppIcon v-if="isPending(subject.id)" name="spinner" class="h-4 w-4 animate-spin" />
-                  <AppIcon v-else name="globe" class="h-4 w-4" />
-                  {{ isPending(subject.id) ? 'Publishing…' : 'Make public' }}
-                </button>
-                <p v-else class="inline-flex items-center gap-1.5 text-xs text-ink-muted">
-                  <AppIcon name="lock" class="h-3.5 w-3.5" />
-                  Private to you and members you add.
-                </p>
-              </template>
-            </LibrarySubjectCard>
-          </div>
-
-          <!-- Empty state -->
-          <div
-            v-else
-            class="card flex flex-col items-center px-6 py-12 text-center"
-          >
-            <span class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-surface-strong text-ink-muted">
-              <AppIcon name="lock" class="h-6 w-6" />
-            </span>
-            <h3 class="mt-4 text-base font-semibold text-ink">You have no private subjects yet</h3>
-            <p class="mt-1.5 max-w-sm text-sm text-ink-muted">
-              Create a subject and upload PDFs to start building your private knowledge.
-            </p>
-            <RouterLink to="/chat" class="btn-ghost mt-5 px-5 py-2.5 text-sm">
-              <AppIcon name="plus" class="h-4 w-4" />
-              Create a subject
-            </RouterLink>
-          </div>
-        </section>
-
-        <!-- ===================== SECTION 2: PUBLIC (OWNED) ===================== -->
-        <section>
-          <header class="mb-6 flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                <AppIcon name="globe" class="h-5 w-5 text-accent-soft" />
-                Your public knowledge
-                <span
-                  class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
-                >
-                  {{ publicOwned.length }}
-                </span>
-              </h2>
-              <p class="mt-1.5 text-sm text-ink-muted">
-                Subjects you've shared with everyone. Make one private to remove it from the community.
-              </p>
-            </div>
-          </header>
-
-          <div v-if="publicOwned.length > 0" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <LibrarySubjectCard
-              v-for="subject in publicOwned"
-              :key="subject.id"
-              :subject="subject"
-              badge="public"
-            >
-              <template #actions>
-                <!-- Toggling visibility is admin-only (backend enforces). -->
-                <button
-                  v-if="auth.isAdmin"
-                  type="button"
-                  class="btn-ghost w-full justify-center px-3 py-2 text-sm"
-                  :disabled="isPending(subject.id)"
-                  @click="makePrivate(subject)"
-                >
-                  <AppIcon v-if="isPending(subject.id)" name="spinner" class="h-4 w-4 animate-spin" />
-                  <AppIcon v-else name="lock" class="h-4 w-4" />
-                  {{ isPending(subject.id) ? 'Updating…' : 'Make private' }}
-                </button>
-                <p v-else class="inline-flex items-center gap-1.5 text-xs text-ink-muted">
-                  <AppIcon name="globe" class="h-3.5 w-3.5" />
-                  Shared with the whole community.
-                </p>
-              </template>
-            </LibrarySubjectCard>
-          </div>
-
-          <!-- Empty state -->
-          <div
-            v-else
-            class="card flex flex-col items-center px-6 py-12 text-center"
-          >
-            <span class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-surface-strong text-ink-muted">
-              <AppIcon name="globe" class="h-6 w-6" />
-            </span>
-            <h3 class="mt-4 text-base font-semibold text-ink">You haven't published anything yet</h3>
-            <p class="mt-1.5 max-w-sm text-sm text-ink-muted">
-              Use “Make public” on a private subject above to share it with the community.
-            </p>
-          </div>
-        </section>
-
-        <!-- ===================== SECTION 3: COMMUNITY ===================== -->
-        <section>
-          <header class="mb-6 flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                <AppIcon name="compass" class="h-5 w-5 text-accent-soft" />
-                Public knowledge
-                <span
-                  class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
-                >
-                  {{ community.length }}
-                </span>
-              </h2>
-              <p class="mt-1.5 text-sm text-ink-muted">
-                Subjects shared by the community. Add the ones you want to your own knowledge.
-              </p>
-            </div>
-            <span v-if="addedCount > 0" class="text-sm text-ink-muted">
-              {{ addedCount }} in your knowledge
-            </span>
-          </header>
-
-          <div v-if="community.length > 0" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <LibrarySubjectCard
-              v-for="subject in community"
-              :key="subject.id"
-              :subject="subject"
-              badge="public"
-            >
-              <template #actions>
-                <!-- Added: badge + Remove -->
-                <template v-if="subject.is_subscribed">
-                  <span
-                    class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-success/40 bg-success/10 px-3 py-2 text-sm font-medium text-success"
-                  >
-                    <AppIcon name="check" class="h-4 w-4" />
-                    Added
-                  </span>
+            </header>
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <LibrarySubjectCard
+                v-for="subject in groups.privateOwned"
+                :key="subject.id"
+                :subject="subject"
+                badge="private"
+              >
+                <template #actions>
                   <button
                     type="button"
-                    class="btn-ghost shrink-0 px-3 py-2 text-sm"
-                    :disabled="isPending(subject.id)"
-                    @click="unsubscribe(subject)"
+                    class="btn-primary w-full justify-center px-3 py-2 text-sm"
+                    @click="requestPublish(subject)"
                   >
-                    <AppIcon v-if="isPending(subject.id)" name="spinner" class="h-4 w-4 animate-spin" />
-                    <AppIcon v-else name="trash" class="h-4 w-4" />
-                    Remove
+                    <AppIcon name="globe" class="h-4 w-4" />
+                    Make public
                   </button>
                 </template>
+              </LibrarySubjectCard>
+            </div>
+          </section>
 
-                <!-- Default: add to my knowledge -->
-                <button
-                  v-else
-                  type="button"
-                  class="btn-primary w-full justify-center px-3 py-2 text-sm"
-                  :disabled="isPending(subject.id)"
-                  @click="subscribe(subject)"
+          <!-- ===================== PUBLIC (owned) ===================== -->
+          <section v-if="groups.publicOwned.length > 0">
+            <header class="mb-5">
+              <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
+                <AppIcon name="globe" class="h-5 w-5 text-accent-soft" />
+                Your public spaces
+                <span
+                  class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
                 >
-                  <AppIcon v-if="isPending(subject.id)" name="spinner" class="h-4 w-4 animate-spin" />
-                  <AppIcon v-else name="plus" class="h-4 w-4" />
-                  {{ isPending(subject.id) ? 'Adding…' : 'Add to my knowledge' }}
-                </button>
-              </template>
-            </LibrarySubjectCard>
-          </div>
+                  {{ groups.publicOwned.length }}
+                </span>
+              </h2>
+              <p class="mt-1.5 text-sm text-ink-muted">
+                Shared with everyone in the community. Make one private to remove it from discovery.
+              </p>
+            </header>
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <LibrarySubjectCard
+                v-for="subject in groups.publicOwned"
+                :key="subject.id"
+                :subject="subject"
+                badge="public"
+              >
+                <template #actions>
+                  <button
+                    type="button"
+                    class="btn-ghost w-full justify-center px-3 py-2 text-sm"
+                    @click="requestUnpublish(subject)"
+                  >
+                    <AppIcon name="lock" class="h-4 w-4" />
+                    Make private
+                  </button>
+                </template>
+              </LibrarySubjectCard>
+            </div>
+          </section>
 
-          <!-- Empty state -->
-          <div
-            v-else
-            class="card flex flex-col items-center px-6 py-12 text-center"
-          >
-            <span class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-surface-strong text-ink-muted">
-              <AppIcon name="globe" class="h-6 w-6" />
-            </span>
-            <h3 class="mt-4 text-base font-semibold text-ink">No public knowledge yet</h3>
-            <p class="mt-1.5 max-w-sm text-sm text-ink-muted">
-              When someone shares a subject with everyone, it'll appear here for you to add to your
-              knowledge.
-            </p>
-          </div>
-        </section>
+          <!-- ===================== COMMUNITY ===================== -->
+          <section v-if="groups.community.length > 0">
+            <header class="mb-5 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
+                  <AppIcon name="compass" class="h-5 w-5 text-accent-soft" />
+                  Community spaces
+                  <span
+                    class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
+                  >
+                    {{ groups.community.length }}
+                  </span>
+                </h2>
+                <p class="mt-1.5 text-sm text-ink-muted">
+                  Spaces others have published. Add the ones you want to your library.
+                </p>
+              </div>
+              <span v-if="addedCount > 0" class="text-sm text-ink-muted">
+                {{ addedCount }} added
+              </span>
+            </header>
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <LibrarySubjectCard
+                v-for="subject in groups.community"
+                :key="subject.id"
+                :subject="subject"
+                badge="public"
+              >
+                <template #actions>
+                  <!-- Added: badge + Remove -->
+                  <template v-if="subject.is_subscribed">
+                    <span
+                      class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-success/40 bg-success/10 px-3 py-2 text-sm font-medium text-success"
+                    >
+                      <AppIcon name="check" class="h-4 w-4" />
+                      Added
+                    </span>
+                    <button
+                      type="button"
+                      class="btn-ghost shrink-0 px-3 py-2 text-sm"
+                      :disabled="isPending(subject.id)"
+                      @click="unsubscribe(subject)"
+                    >
+                      <AppIcon
+                        v-if="isPending(subject.id)"
+                        name="spinner"
+                        class="h-4 w-4 animate-spin"
+                      />
+                      <AppIcon v-else name="trash" class="h-4 w-4" />
+                      Remove
+                    </button>
+                  </template>
+
+                  <!-- Default: add to my library -->
+                  <button
+                    v-else
+                    type="button"
+                    class="btn-primary w-full justify-center px-3 py-2 text-sm"
+                    :disabled="isPending(subject.id)"
+                    @click="subscribe(subject)"
+                  >
+                    <AppIcon
+                      v-if="isPending(subject.id)"
+                      name="spinner"
+                      class="h-4 w-4 animate-spin"
+                    />
+                    <AppIcon v-else name="plus" class="h-4 w-4" />
+                    {{ isPending(subject.id) ? 'Adding…' : 'Add to my library' }}
+                  </button>
+                </template>
+              </LibrarySubjectCard>
+            </div>
+          </section>
+        </template>
       </div>
     </section>
+
+    <!-- New space modal -->
+    <NewSubjectModal v-if="showCreate" @close="showCreate = false" @created="onCreated" />
+
+    <!-- Publish / unpublish consequence confirmation -->
+    <ConfirmModal
+      v-if="confirmState"
+      :title="confirmState.type === 'publish' ? 'Publish to the community?' : 'Make this space private?'"
+      :message="confirmMessage"
+      :confirm-label="confirmState.type === 'publish' ? 'Publish' : 'Make private'"
+      :loading="confirmLoading"
+      :error="confirmError"
+      @confirm="onConfirm"
+      @cancel="cancelConfirm"
+    />
   </div>
 </template>

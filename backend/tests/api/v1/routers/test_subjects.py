@@ -9,6 +9,7 @@ from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.folder import Folder
 from app.models.subject import Subject
+from app.models.subject_member import SubjectMember
 from app.models.user import User
 from fastapi import status
 from httpx import AsyncClient
@@ -118,6 +119,86 @@ async def test_patch_noop_global_is_allowed_for_non_admin(async_client: AsyncCli
     )
     assert resp.status_code == status.HTTP_200_OK
     assert resp.json()["name"] == "P-renamed"
+
+
+# --------------------------------------------------------------------------- #
+# GET /subjects/public — correct counts without N+1 (CONTRACTS C4)
+# --------------------------------------------------------------------------- #
+
+
+async def test_public_list_returns_correct_counts(
+    async_client: AsyncClient, db_session
+):
+    """The public list computes document_count / member_count / is_subscribed in
+    one grouped query (no per-row member lookup). Assert the numbers are right
+    for a populated space, an empty space, and for both the owner and a member.
+    """
+    owner_token = await _register_and_token(async_client, "counts-owner@sub.com")
+    owner_id = await _user_id(db_session, "counts-owner@sub.com")
+
+    # A published space with 2 documents.
+    populated = Subject(
+        name="Populated", slug="populated", owner_id=owner_id, is_global=True
+    )
+    # A second published space with NO documents / members — must still appear
+    # with zero counts (guards the LEFT JOIN + coalesce, not an INNER JOIN).
+    empty = Subject(name="Empty", slug="empty", owner_id=owner_id, is_global=True)
+    db_session.add_all([populated, empty])
+    await db_session.commit()
+    await db_session.refresh(populated)
+
+    db_session.add_all(
+        [
+            Document(
+                subject_id=populated.id,
+                filename="a.pdf",
+                file_path="/tmp/a.pdf",
+                total_pages=1,
+                owner_id=owner_id,
+            ),
+            Document(
+                subject_id=populated.id,
+                filename="b.pdf",
+                file_path="/tmp/b.pdf",
+                total_pages=1,
+                owner_id=owner_id,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # A second user subscribes to the populated space (one member).
+    member_token = await _register_and_token(async_client, "counts-member@sub.com")
+    member_id = await _user_id(db_session, "counts-member@sub.com")
+    db_session.add(SubjectMember(subject_id=populated.id, user_id=member_id))
+    await db_session.commit()
+
+    # As the member: 2 docs, 1 member, not owner, subscribed.
+    resp = await async_client.get(
+        "/api/v1/subjects/public",
+        headers={"Authorization": f"Bearer {member_token}"},
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    by_slug = {s["slug"]: s for s in resp.json()["subjects"]}
+
+    assert by_slug["populated"]["document_count"] == 2
+    assert by_slug["populated"]["member_count"] == 1
+    assert by_slug["populated"]["is_owner"] is False
+    assert by_slug["populated"]["is_subscribed"] is True
+
+    assert by_slug["empty"]["document_count"] == 0
+    assert by_slug["empty"]["member_count"] == 0
+
+    # As the owner: same counts, is_owner true, is_subscribed forced false.
+    resp_owner = await async_client.get(
+        "/api/v1/subjects/public",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    owner_by_slug = {s["slug"]: s for s in resp_owner.json()["subjects"]}
+    assert owner_by_slug["populated"]["document_count"] == 2
+    assert owner_by_slug["populated"]["member_count"] == 1
+    assert owner_by_slug["populated"]["is_owner"] is True
+    assert owner_by_slug["populated"]["is_subscribed"] is False
 
 
 # --------------------------------------------------------------------------- #

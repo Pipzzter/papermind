@@ -1,7 +1,30 @@
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, StringConstraints
+
+# --------------------------------------------------------------------------- #
+# Validation caps (CONTRACTS C4).
+#
+# These constrained types are applied to the INPUT schemas (``SubjectCreate`` /
+# ``SubjectUpdate``) only — deliberately NOT to ``SubjectBase``/``SubjectResponse``.
+# The response model is built from stored rows (DB ``String(255)``); a pre-existing
+# row longer than the input cap must still serialize without a 500. Constraining
+# only the request bodies gives the C4 protection (reject over-long/mis-formatted
+# input) while keeping reads permissive. See CONTRACTS.md C4 (Session 2 note).
+# --------------------------------------------------------------------------- #
+
+# Space name: 1..200 chars, surrounding whitespace trimmed.
+SpaceName = Annotated[
+    str, StringConstraints(min_length=1, max_length=200, strip_whitespace=True)
+]
+# URL slug: up to 200 chars, lowercase letters / digits / hyphens only. The
+# ``+`` in the pattern already enforces a non-empty value.
+SpaceSlug = Annotated[
+    str, StringConstraints(max_length=200, pattern=r"^[a-z0-9-]+$")
+]
+# Optional description: up to 2000 chars.
+SpaceDescription = Annotated[str, StringConstraints(max_length=2000)]
 
 
 class SubjectBase(BaseModel):
@@ -11,16 +34,24 @@ class SubjectBase(BaseModel):
 
 
 class SubjectCreate(SubjectBase):
+    # Redeclare with validation caps (C4). Overrides the permissive base fields
+    # for the create request body only.
+    name: SpaceName
+    slug: SpaceSlug
+    description: Optional[SpaceDescription] = None
     is_global: bool = False
 
 
 class SubjectUpdate(BaseModel):
     """Partial update for a subject. All fields optional; unset fields are
     left untouched (use ``model_dump(exclude_unset=True)`` on the router side).
+
+    ``name``/``description`` carry the same C4 validation caps as create; ``slug``
+    is intentionally absent (slugs are immutable after creation).
     """
 
-    name: Optional[str] = None
-    description: Optional[str] = None
+    name: Optional[SpaceName] = None
+    description: Optional[SpaceDescription] = None
     is_global: Optional[bool] = None
 
 
@@ -44,4 +75,3 @@ class MemberAddRequest(BaseModel):
     """Request body for POST /subjects/{subject_id}/members."""
 
     email: EmailStr
-

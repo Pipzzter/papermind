@@ -41,6 +41,11 @@ const router = createRouter({
       name: 'chat-subject',
       component: () => import('@/pages/ChatPage.vue'),
     },
+    {
+      path: '/study/:subjectSlug?',
+      name: 'study',
+      component: () => import('@/pages/StudyPage.vue'),
+    },
   ],
 })
 

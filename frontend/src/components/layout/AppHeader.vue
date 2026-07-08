@@ -78,6 +78,15 @@ function logout() {
           <AppIcon name="layers" class="h-4 w-4" />
           <span class="hidden sm:inline">Library</span>
         </RouterLink>
+        <RouterLink
+          v-if="auth.isAuthenticated"
+          to="/study"
+          class="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
+          active-class="text-ink"
+        >
+          <AppIcon name="graduation" class="h-4 w-4" />
+          <span class="hidden sm:inline">Study</span>
+        </RouterLink>
         <RouterLink to="/chat" class="btn-primary px-4 py-2 text-sm">
           <AppIcon name="chat" class="h-4 w-4" />
           <span>Start chatting</span>

@@ -44,6 +44,14 @@ type IconName =
   | 'chevron'
   | 'edit'
   | 'dots'
+  | 'graduation'
+  | 'cards'
+  | 'quiz'
+  | 'book-open'
+  | 'rotate'
+  | 'chevron-down'
+  | 'refresh'
+  | 'x-circle'
 
 withDefaults(defineProps<{ name: IconName }>(), {})
 </script>
@@ -259,6 +267,57 @@ withDefaults(defineProps<{ name: IconName }>(), {})
       <circle cx="12" cy="5.5" r="1.2" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
       <circle cx="12" cy="18.5" r="1.2" fill="currentColor" stroke="none" />
+    </template>
+
+    <!-- graduation: mortarboard (study) -->
+    <template v-else-if="name === 'graduation'">
+      <path d="M3 9.5 12 5l9 4.5-9 4.5z" />
+      <path d="M7 11.5v4c0 1.1 2.2 2 5 2s5-.9 5-2v-4" />
+      <path d="M21 9.5v5" />
+    </template>
+
+    <!-- cards: stacked flashcards -->
+    <template v-else-if="name === 'cards'">
+      <path d="M7 8.5A1.5 1.5 0 0 1 8.5 7h9A1.5 1.5 0 0 1 19 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 7 17.5z" />
+      <path d="M5 15.5A1.5 1.5 0 0 1 3.5 14v-8A1.5 1.5 0 0 1 5 4.5h8" />
+    </template>
+
+    <!-- quiz: checklist / questions -->
+    <template v-else-if="name === 'quiz'">
+      <path d="M6 4.5A1.5 1.5 0 0 1 7.5 3H14l4 4v11.5A1.5 1.5 0 0 1 16.5 21h-9A1.5 1.5 0 0 1 6 19.5z" />
+      <path d="M14 3v4h4" />
+      <path d="m8.5 12 1.2 1.2 2.3-2.4M8.5 16.5l1.2 1.2 2.3-2.4M14.5 12.5h2M14.5 16.5h2" />
+    </template>
+
+    <!-- book-open: study guide -->
+    <template v-else-if="name === 'book-open'">
+      <path d="M12 6.5C10.5 5.5 8.5 5 6 5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1c2.5 0 4.5.5 6 1.5" />
+      <path d="M12 6.5C13.5 5.5 15.5 5 18 5a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1c-2.5 0-4.5.5-6 1.5" />
+      <path d="M12 6.5v13" />
+    </template>
+
+    <!-- rotate: flip card -->
+    <template v-else-if="name === 'rotate'">
+      <path d="M4 12a8 8 0 0 1 13.7-5.6L20 8" />
+      <path d="M20 4v4h-4" />
+      <path d="M20 12a8 8 0 0 1-13.7 5.6L4 16" />
+      <path d="M4 20v-4h4" />
+    </template>
+
+    <template v-else-if="name === 'refresh'">
+      <path d="M20 11a8 8 0 0 0-14.3-4.4L4 8" />
+      <path d="M4 4v4h4" />
+      <path d="M4 13a8 8 0 0 0 14.3 4.4L20 16" />
+      <path d="M20 20v-4h-4" />
+    </template>
+
+    <template v-else-if="name === 'chevron-down'">
+      <path d="M6 9l6 6 6-6" />
+    </template>
+
+    <template v-else-if="name === 'x-circle'">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9 9l6 6M15 9l-6 6" />
     </template>
   </svg>
 </template>

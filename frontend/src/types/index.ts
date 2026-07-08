@@ -146,3 +146,178 @@ export interface ConversationDetail {
   messages: MessageInfo[]
 }
 
+// ===========================================================================
+// Study tools (guides, quizzes, flashcards) — see backend app/schemas/study.py
+// ===========================================================================
+
+/** Generation status shared by all study artifacts. */
+export type StudyStatus = 'pending' | 'generating' | 'completed' | 'failed'
+
+/**
+ * Scope a study artifact is generated from: a subject, optionally narrowed to a
+ * single document OR a folder (recursive). At most one of document_id/folder_id.
+ */
+export interface StudyScope {
+  subject_id: number
+  document_id?: number | null
+  folder_id?: number | null
+}
+
+// --- Study guides ---
+export interface StudyGuideSummary {
+  id: number
+  subject_id: number
+  document_id: number | null
+  folder_id: number | null
+  title: string
+  status: StudyStatus
+  error_message: string | null
+  created_at: string
+  completed_at: string | null
+}
+
+export interface StudyGuideDetail extends StudyGuideSummary {
+  content_md: string | null
+}
+
+export interface StudyGuideListResponse {
+  guides: StudyGuideSummary[]
+}
+
+export interface CreateGuideRequest extends StudyScope {
+  title?: string
+}
+
+// --- Quizzes ---
+export type QuestionType = 'mcq' | 'short_answer'
+export type QuestionMix = 'mcq' | 'short_answer' | 'mixed'
+
+export interface QuizSummary {
+  id: number
+  subject_id: number
+  document_id: number | null
+  folder_id: number | null
+  title: string
+  status: StudyStatus
+  error_message: string | null
+  question_count: number
+  created_at: string
+  completed_at: string | null
+}
+
+export interface QuizListResponse {
+  quizzes: QuizSummary[]
+}
+
+export interface CreateQuizRequest extends StudyScope {
+  title?: string
+  num_questions: number
+  question_mix: QuestionMix
+}
+
+/** A question as shown while taking a quiz (no answer key). */
+export interface QuizQuestionPublic {
+  id: number
+  position: number
+  type: QuestionType
+  question: string
+  options: string[] | null
+  source_document_id: number | null
+  source_page: number | null
+}
+
+export interface QuizDetail extends QuizSummary {
+  questions: QuizQuestionPublic[]
+}
+
+export interface QuizAttemptStart {
+  attempt_id: number
+  quiz_id: number
+  started_at: string
+  questions: QuizQuestionPublic[]
+}
+
+export interface AnswerSubmission {
+  question_id: number
+  answer: string
+}
+
+/** Per-question review returned after submitting (includes answer key). */
+export interface QuizAnswerResult {
+  question_id: number
+  position: number
+  type: QuestionType
+  question: string
+  options: string[] | null
+  given_answer: string | null
+  correct_answer: string
+  is_correct: boolean
+  explanation: string | null
+  feedback: string | null
+  source_document_id: number | null
+  source_page: number | null
+  source_filename: string | null
+}
+
+export interface QuizAttemptResult {
+  attempt_id: number
+  quiz_id: number
+  score: number
+  correct_count: number
+  total: number
+  started_at: string
+  finished_at: string | null
+  results: QuizAnswerResult[]
+}
+
+// --- Flashcards ---
+export interface DeckSummary {
+  id: number
+  subject_id: number
+  document_id: number | null
+  folder_id: number | null
+  name: string
+  status: StudyStatus
+  error_message: string | null
+  card_count: number
+  due_count: number
+  created_at: string
+  completed_at: string | null
+}
+
+export interface DeckListResponse {
+  decks: DeckSummary[]
+}
+
+export interface CreateDeckRequest extends StudyScope {
+  name?: string
+  max_cards: number
+}
+
+export interface Flashcard {
+  id: number
+  front: string
+  back: string
+  source_document_id: number | null
+  source_page: number | null
+  source_filename: string | null
+  ease_factor: number
+  interval_days: number
+  repetitions: number
+  due_at: string | null
+  last_reviewed_at: string | null
+}
+
+export interface DeckDetail extends DeckSummary {
+  cards: Flashcard[]
+}
+
+export interface ReviewNextResponse {
+  deck_id: number
+  due_count: number
+  cards: Flashcard[]
+}
+
+/** SM-2 grade: 0=Again, 3=Hard, 4=Good, 5=Easy. */
+export type ReviewGradeValue = 0 | 3 | 4 | 5
+

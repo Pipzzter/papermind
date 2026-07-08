@@ -20,6 +20,23 @@ import type {
   PageChatRequest,
   ConversationDetail,
   ConversationInfo,
+  StudyGuideListResponse,
+  StudyGuideDetail,
+  CreateGuideRequest,
+  QuizListResponse,
+  QuizDetail,
+  QuizSummary,
+  CreateQuizRequest,
+  QuizAttemptStart,
+  QuizAttemptResult,
+  AnswerSubmission,
+  DeckListResponse,
+  DeckDetail,
+  DeckSummary,
+  CreateDeckRequest,
+  Flashcard,
+  ReviewNextResponse,
+  ReviewGradeValue,
 } from '@/types'
 
 export const authApi = {
@@ -218,5 +235,107 @@ export const chatApi = {
   /** Delete a conversation (owner-only, 204). */
   async deleteConversation(conversationId: number): Promise<void> {
     return api.delete<void>(`/chat/conversations/${conversationId}`)
+  },
+}
+
+/**
+ * Study tools API (guides, quizzes, flashcards). All artifacts are private to
+ * the caller; generation runs in the background so create returns a `pending`
+ * artifact — poll the corresponding `get` until `status === 'completed'`.
+ * A missing/other-user artifact yields 404; a caller without a Gemini key gets
+ * 403 on the create endpoints (surface the friendly banner, same as chat).
+ */
+export const studyApi = {
+  // --- Guides ---
+  async listGuides(subjectId: number): Promise<StudyGuideListResponse> {
+    return api.get<StudyGuideListResponse>(`/study/guides?subject_id=${subjectId}`)
+  },
+  async createGuide(body: CreateGuideRequest): Promise<StudyGuideDetail> {
+    return api.post<StudyGuideDetail>('/study/guides', body)
+  },
+  async getGuide(guideId: number): Promise<StudyGuideDetail> {
+    return api.get<StudyGuideDetail>(`/study/guides/${guideId}`)
+  },
+  async deleteGuide(guideId: number): Promise<void> {
+    return api.delete<void>(`/study/guides/${guideId}`)
+  },
+
+  // --- Quizzes ---
+  async listQuizzes(subjectId: number): Promise<QuizListResponse> {
+    return api.get<QuizListResponse>(`/study/quizzes?subject_id=${subjectId}`)
+  },
+  async createQuiz(body: CreateQuizRequest): Promise<QuizSummary> {
+    return api.post<QuizSummary>('/study/quizzes', body)
+  },
+  async getQuiz(quizId: number): Promise<QuizDetail> {
+    return api.get<QuizDetail>(`/study/quizzes/${quizId}`)
+  },
+  async deleteQuiz(quizId: number): Promise<void> {
+    return api.delete<void>(`/study/quizzes/${quizId}`)
+  },
+  /** Start a new attempt; returns the attempt id + spoiler-free questions. */
+  async startAttempt(quizId: number): Promise<QuizAttemptStart> {
+    return api.post<QuizAttemptStart>(`/study/quizzes/${quizId}/attempts`)
+  },
+  /** Submit all answers; returns the score + per-question review (answer key). */
+  async submitAttempt(
+    quizId: number,
+    attemptId: number,
+    answers: AnswerSubmission[],
+  ): Promise<QuizAttemptResult> {
+    return api.post<QuizAttemptResult>(
+      `/study/quizzes/${quizId}/attempts/${attemptId}/submit`,
+      { answers },
+    )
+  },
+  async getAttempt(quizId: number, attemptId: number): Promise<QuizAttemptResult> {
+    return api.get<QuizAttemptResult>(
+      `/study/quizzes/${quizId}/attempts/${attemptId}`,
+    )
+  },
+
+  // --- Flashcard decks ---
+  async listDecks(subjectId: number): Promise<DeckListResponse> {
+    return api.get<DeckListResponse>(`/study/decks?subject_id=${subjectId}`)
+  },
+  async createDeck(body: CreateDeckRequest): Promise<DeckSummary> {
+    return api.post<DeckSummary>('/study/decks', body)
+  },
+  async getDeck(deckId: number): Promise<DeckDetail> {
+    return api.get<DeckDetail>(`/study/decks/${deckId}`)
+  },
+  async deleteDeck(deckId: number): Promise<void> {
+    return api.delete<void>(`/study/decks/${deckId}`)
+  },
+  /** Fetch the next batch of due cards (`due_at <= now`), oldest-due first. */
+  async reviewNext(deckId: number, limit = 20): Promise<ReviewNextResponse> {
+    return api.get<ReviewNextResponse>(`/study/decks/${deckId}/review?limit=${limit}`)
+  },
+  /** Submit an SM-2 grade for a card (0/3/4/5); returns the rescheduled card. */
+  async submitReview(
+    deckId: number,
+    cardId: number,
+    grade: ReviewGradeValue,
+  ): Promise<Flashcard> {
+    return api.post<Flashcard>(`/study/decks/${deckId}/cards/${cardId}/review`, {
+      grade,
+    })
+  },
+  async addCard(
+    deckId: number,
+    front: string,
+    back: string,
+  ): Promise<Flashcard> {
+    return api.post<Flashcard>(`/study/decks/${deckId}/cards`, { front, back })
+  },
+  async editCard(
+    deckId: number,
+    cardId: number,
+    body: { front?: string; back?: string },
+  ): Promise<Flashcard> {
+    return api.patch<Flashcard>(`/study/decks/${deckId}/cards/${cardId}`, body)
+  },
+  async deleteCard(deckId: number, cardId: number): Promise<void> {
+    return api.delete<void>(`/study/decks/${deckId}/cards/${cardId}`)
   },
 }

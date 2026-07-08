@@ -7,6 +7,7 @@
  */
 import { computed, ref, nextTick, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import DocumentStatusChip from './DocumentStatusChip.vue'
 import type { TreeFolderNode, TreeContext } from './materialTree'
 
 // Indentation rem per depth level (kept in sync between rows + child input).
@@ -110,8 +111,23 @@ function onFolderDrop(e: DragEvent) {
 }
 
 // --- Drag/drop for document leaf rows ---
+// A document row is a leaf, but dropping ON it means "drop into this document's
+// parent folder" (this node). Previously the row reused the folder-row's
+// dragover/dragleave/drop handlers directly; because the row and the folder row
+// are SEPARATE sibling elements targeting the SAME folder id, moving the pointer
+// between them fired leave->over cycles that made the folder highlight flicker.
+// We now handle the row explicitly: set this folder as the drop target on
+// enter/over, and only CLEAR on leave when the pointer left this row for
+// something outside this folder's subtree — the folder row's own leave handler
+// still covers the rest.
 function onDocDragStart(docId: number, e: DragEvent) {
   props.ctx.startDocumentDrag(docId, e)
+}
+function onDocRowDragOver(e: DragEvent) {
+  props.ctx.onFolderDragOver(props.node.id, e)
+}
+function onDocRowDrop(e: DragEvent) {
+  props.ctx.onDropOnFolder(props.node.id, e)
 }
 </script>
 
@@ -279,13 +295,21 @@ function onDocDragStart(docId: number, e: DragEvent) {
         draggable="true"
         @dragstart.stop="onDocDragStart(doc.id, $event)"
         @dragend="ctx.endDrag()"
-        @dragover.stop="onFolderDragOver"
+        @dragover.stop="onDocRowDragOver"
         @dragleave.stop="onFolderDragLeave"
-        @drop.stop="onFolderDrop"
+        @drop.stop="onDocRowDrop"
       >
         <button
           type="button"
-          class="flex min-w-0 flex-1 items-center gap-2 py-2 text-left"
+          class="flex min-w-0 flex-1 items-center gap-2 py-2 text-left disabled:cursor-default"
+          :disabled="doc.status !== 'completed'"
+          :title="
+            doc.status === 'completed'
+              ? undefined
+              : doc.status === 'failed'
+                ? 'Processing failed — retry to make this document chattable.'
+                : 'Still processing — you can open it once ingestion completes.'
+          "
           @click="ctx.openDocument(doc)"
         >
           <span class="grid h-5 w-5 shrink-0 place-items-center text-ink-muted">
@@ -293,8 +317,11 @@ function onDocDragStart(docId: number, e: DragEvent) {
           </span>
           <span class="min-w-0 flex-1">
             <span
-              class="flex items-center gap-1.5 truncate text-sm text-ink-soft group-hover/doc:text-ink"
-              :class="ctx.activeDocumentId === doc.id ? '!text-ink' : ''"
+              class="flex items-center gap-1.5 truncate text-sm group-hover/doc:text-ink"
+              :class="[
+                ctx.activeDocumentId === doc.id ? '!text-ink' : '',
+                doc.status === 'completed' ? 'text-ink-soft' : 'text-ink-muted',
+              ]"
             >
               <span class="truncate">{{ doc.filename }}</span>
               <AppIcon
@@ -303,11 +330,43 @@ function onDocDragStart(docId: number, e: DragEvent) {
                 class="h-3 w-3 shrink-0 text-ink-faint"
               />
             </span>
-            <span class="block text-xs text-ink-faint">
-              {{ doc.total_pages }} page{{ doc.total_pages === 1 ? '' : 's' }}
+            <span class="mt-0.5 flex items-center gap-1.5">
+              <DocumentStatusChip
+                v-if="doc.status !== 'completed' || doc.error_message"
+                :doc="doc"
+                :retrying="ctx.isRetrying(doc.id)"
+                @retry="ctx.retryDocument(doc.id)"
+              />
+              <span class="text-xs text-ink-faint">
+                {{ doc.total_pages }} page{{ doc.total_pages === 1 ? '' : 's' }}
+              </span>
             </span>
           </span>
         </button>
+
+        <!-- Row actions (reveal on hover / focus) -->
+        <div
+          class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/doc:opacity-100 focus-within:opacity-100"
+        >
+          <button
+            type="button"
+            class="grid h-6 w-6 place-items-center rounded text-ink-faint transition-colors hover:bg-surface-hover hover:text-accent-soft"
+            title="Move to…"
+            aria-label="Move document to another folder"
+            @click.stop="ctx.moveDocumentTo(doc.id)"
+          >
+            <AppIcon name="move" class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            class="grid h-6 w-6 place-items-center rounded text-ink-faint transition-colors hover:bg-surface-hover hover:text-danger"
+            title="Delete document"
+            aria-label="Delete document"
+            @click.stop="ctx.deleteDocument(doc.id, doc.filename)"
+          >
+            <AppIcon name="trash" class="h-3.5 w-3.5" />
+          </button>
+        </div>
       </li>
     </ul>
   </li>

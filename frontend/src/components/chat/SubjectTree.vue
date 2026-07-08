@@ -17,9 +17,11 @@
  * inside one subject's <MaterialTree>). Uploads are delegated upward to the
  * parent (which owns the Gemini-key banner + is_global toggle).
  */
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import MaterialTree from './MaterialTree.vue'
+import MoveDocumentModal from './MoveDocumentModal.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import { useMaterialsStore } from '@/stores/materials'
 import { ApiError } from '@/api/client'
 import type { Subject, DocumentInfo } from '@/types'
@@ -43,6 +45,8 @@ const emit = defineEmits<{
   (e: 'new-subject'): void
   /** Open the file picker for this subject/folder (null folder = subject root). */
   (e: 'upload-into', payload: { subjectId: number; folderId: number | null }): void
+  /** The document open in the viewer was deleted — ask the parent to close it. */
+  (e: 'close-document'): void
 }>()
 
 const store = useMaterialsStore()
@@ -129,19 +133,133 @@ function onRenameFolder(subjectId: number, payload: { folderId: number; name: st
   )
 }
 
-async function onDeleteFolder(subjectId: number, payload: { folderId: number }) {
+// --- Folder delete confirm (styled modal; replaces window.confirm) ---
+const folderToDelete = ref<{ subjectId: number; folderId: number; name: string } | null>(null)
+const folderDeleteError = ref('')
+const folderDeleting = ref(false)
+
+function onDeleteFolder(subjectId: number, payload: { folderId: number }) {
   const mats = store.materialsFor(subjectId)
   const folder = mats.folders.find((f) => f.id === payload.folderId)
-  const label = folder ? `“${folder.name}”` : 'this folder'
-  const ok = window.confirm(
-    `Delete folder ${label}? Its documents and subfolders will be moved up, not deleted.`,
-  )
-  if (!ok) return
-  // If the deleted folder was the active context, fall back to the subject.
-  if (props.selected?.subjectId === subjectId && props.selected.folderId === payload.folderId) {
-    emit('select-context', { subjectId, folderId: null })
+  folderDeleteError.value = ''
+  folderToDelete.value = {
+    subjectId,
+    folderId: payload.folderId,
+    name: folder?.name ?? 'this folder',
   }
-  await runMutation(subjectId, () => store.deleteFolder(subjectId, payload.folderId))
+}
+
+async function confirmDeleteFolder() {
+  const target = folderToDelete.value
+  if (!target) return
+  folderDeleting.value = true
+  folderDeleteError.value = ''
+  try {
+    // If the deleted folder was the active context, fall back to the subject.
+    if (
+      props.selected?.subjectId === target.subjectId &&
+      props.selected.folderId === target.folderId
+    ) {
+      emit('select-context', { subjectId: target.subjectId, folderId: null })
+    }
+    await store.deleteFolder(target.subjectId, target.folderId)
+    folderToDelete.value = null
+  } catch (e) {
+    folderDeleteError.value =
+      e instanceof ApiError && e.status === 403
+        ? 'You do not have permission to modify this subject.'
+        : e instanceof Error
+          ? e.message
+          : 'Failed to delete folder.'
+  } finally {
+    folderDeleting.value = false
+  }
+}
+
+// --- Document retry (re-ingest a failed doc) ---
+async function onRetryDocument(subjectId: number, documentId: number) {
+  const treeRef = treeRefs.value[subjectId]
+  treeRef?.setRetrying(documentId, true)
+  try {
+    await store.reingestDocument(subjectId, documentId)
+  } catch (e) {
+    mutationError.value =
+      e instanceof ApiError && e.status === 409
+        ? 'This document is already being processed.'
+        : e instanceof Error
+          ? e.message
+          : 'Could not restart processing.'
+  } finally {
+    treeRef?.setRetrying(documentId, false)
+  }
+}
+
+// --- Document delete (styled confirm + optimistic removal) ---
+const docToDelete = ref<{ subjectId: number; documentId: number; filename: string } | null>(null)
+const docDeleteError = ref('')
+const docDeleting = ref(false)
+
+function onDeleteDocument(subjectId: number, payload: { documentId: number; filename: string }) {
+  docDeleteError.value = ''
+  docToDelete.value = { subjectId, documentId: payload.documentId, filename: payload.filename }
+}
+
+async function confirmDeleteDocument() {
+  const target = docToDelete.value
+  if (!target) return
+  docDeleting.value = true
+  docDeleteError.value = ''
+  try {
+    // If the deleted doc is open in the viewer, close it.
+    if (props.activeDocumentId === target.documentId) emit('close-document')
+    await store.deleteDocument(target.subjectId, target.documentId)
+    docToDelete.value = null
+  } catch (e) {
+    docDeleteError.value =
+      e instanceof ApiError && e.status === 403
+        ? 'You do not have permission to delete this document.'
+        : e instanceof Error
+          ? e.message
+          : 'Failed to delete document.'
+  } finally {
+    docDeleting.value = false
+  }
+}
+
+// --- Document "Move to…" (keyboard-accessible folder picker) ---
+const docToMove = ref<{ subjectId: number; doc: DocumentInfo } | null>(null)
+const docMoveError = ref('')
+const docMoving = ref(false)
+
+const moveFolders = computed(() =>
+  docToMove.value ? store.materialsFor(docToMove.value.subjectId).folders : [],
+)
+
+function onMoveDocumentTo(subjectId: number, documentId: number) {
+  const doc = store.materialsFor(subjectId).documents.find((d) => d.id === documentId)
+  if (!doc) return
+  docMoveError.value = ''
+  docToMove.value = { subjectId, doc }
+}
+
+async function confirmMoveDocument(folderId: number | null) {
+  const target = docToMove.value
+  if (!target) return
+  docMoving.value = true
+  docMoveError.value = ''
+  try {
+    await store.moveDocument(target.subjectId, target.doc.id, folderId)
+    docToMove.value = null
+  } catch (e) {
+    docMoveError.value =
+      e instanceof ApiError && e.status === 400
+        ? 'That destination is not valid for this document.'
+        : e instanceof Error
+          ? e.message
+          : 'Failed to move document.'
+  } finally {
+    docMoving.value = false
+  }
 }
 
 function onMoveDocument(
@@ -362,11 +480,51 @@ function createRootFolder(subjectId: number) {
                 @rename-folder="(p) => onRenameFolder(subject.id, p)"
                 @delete-folder="(p) => onDeleteFolder(subject.id, p)"
                 @upload-into="(folderId) => onUploadInto(subject.id, folderId)"
+                @retry-document="(id) => onRetryDocument(subject.id, id)"
+                @delete-document="(p) => onDeleteDocument(subject.id, p)"
+                @move-document-to="(id) => onMoveDocumentTo(subject.id, id)"
               />
             </template>
           </div>
         </li>
       </ul>
     </div>
+
+    <!-- Folder delete confirm (replaces window.confirm) -->
+    <ConfirmModal
+      v-if="folderToDelete"
+      :title="`Delete folder “${folderToDelete.name}”?`"
+      message="Its documents and subfolders will be moved up to the parent, not deleted."
+      confirm-label="Delete folder"
+      danger
+      :loading="folderDeleting"
+      :error="folderDeleteError"
+      @confirm="confirmDeleteFolder"
+      @cancel="folderToDelete = null"
+    />
+
+    <!-- Document delete confirm -->
+    <ConfirmModal
+      v-if="docToDelete"
+      :title="`Delete “${docToDelete.filename}”?`"
+      message="This permanently removes the document and everything indexed from it. This cannot be undone."
+      confirm-label="Delete document"
+      danger
+      :loading="docDeleting"
+      :error="docDeleteError"
+      @confirm="confirmDeleteDocument"
+      @cancel="docToDelete = null"
+    />
+
+    <!-- Document "Move to…" folder picker -->
+    <MoveDocumentModal
+      v-if="docToMove"
+      :document="docToMove.doc"
+      :folders="moveFolders"
+      :moving="docMoving"
+      :error="docMoveError"
+      @confirm="confirmMoveDocument"
+      @cancel="docToMove = null"
+    />
   </div>
 </template>

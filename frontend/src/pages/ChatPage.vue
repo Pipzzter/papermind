@@ -16,7 +16,7 @@
  * The upload UI + is_global toggle + Gemini-key banner are kept functionally
  * unchanged (Session 5 rebuilds them against Session 3's new API).
  */
-import { ref, onMounted, watch, computed } from 'vue'
+import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
@@ -109,6 +109,12 @@ onMounted(async () => {
   }
 })
 
+// Stop every ingestion-status poll when leaving the chat page so timers don't
+// leak (the store keeps them running while docs ingest; the view owns teardown).
+onUnmounted(() => {
+  materials.stopAllPolling()
+})
+
 // When the selected subject changes, load its conversation history and restore
 // the last-open conversation from localStorage (fixes "refresh wipes the chat").
 // A folder change (same subject) does NOT wipe the conversation — folder only
@@ -180,33 +186,60 @@ function onUploadInto(payload: { subjectId: number; folderId: number | null }) {
   fileInput.value?.click()
 }
 
+/** Progress label while a batch of uploads is in flight (e.g. "Uploading 2/3…"). */
+const uploadProgress = ref('')
+
 async function onFileSelected(e: Event) {
   const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = Array.from(input.files ?? [])
   // Reset the input so selecting the same file again re-triggers change.
   input.value = ''
   const subjectId = uploadTargetSubjectId.value
-  if (!file || subjectId === null || uploading.value) return
+  const folderId = uploadTargetFolderId.value
+  if (files.length === 0 || subjectId === null || uploading.value) return
 
-  if (!file.name.toLowerCase().endsWith('.pdf')) {
-    uploadError.value = 'Please choose a PDF file.'
+  // Split PDFs from anything else up front; only PDFs are uploaded.
+  const pdfs = files.filter((f) => f.name.toLowerCase().endsWith('.pdf'))
+  const skipped = files.length - pdfs.length
+  if (pdfs.length === 0) {
+    uploadError.value =
+      files.length === 1 ? 'Please choose a PDF file.' : 'None of the selected files are PDFs.'
+    uploadTargetSubjectId.value = null
+    uploadTargetFolderId.value = null
     return
   }
 
   uploading.value = true
   uploadError.value = ''
   uploadNeedsKey.value = false
+  const failures: string[] = []
   try {
-    await materials.uploadDocument(subjectId, file, uploadIsGlobal.value, uploadTargetFolderId.value)
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 403) {
-      // Backend signals a missing Gemini key on 403 for upload/chat.
-      uploadNeedsKey.value = true
-    } else {
-      uploadError.value = err instanceof Error ? err.message : 'Upload failed.'
+    // Sequential uploads: each returns a `pending` document that's tracked
+    // independently via the store's status polling.
+    for (let i = 0; i < pdfs.length; i++) {
+      uploadProgress.value = pdfs.length > 1 ? `Uploading ${i + 1}/${pdfs.length}…` : 'Uploading…'
+      try {
+        await materials.uploadDocument(subjectId, pdfs[i]!, uploadIsGlobal.value, folderId)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403) {
+          // Missing Gemini key: stop the batch — the rest would fail identically.
+          uploadNeedsKey.value = true
+          break
+        }
+        failures.push(`${pdfs[i]!.name}: ${err instanceof Error ? err.message : 'upload failed'}`)
+      }
+    }
+    if (failures.length > 0) {
+      uploadError.value =
+        failures.length === 1
+          ? failures[0]!
+          : `${failures.length} uploads failed:\n${failures.join('\n')}`
+    } else if (skipped > 0) {
+      uploadError.value = `Skipped ${skipped} non-PDF file${skipped === 1 ? '' : 's'}.`
     }
   } finally {
     uploading.value = false
+    uploadProgress.value = ''
     uploadTargetSubjectId.value = null
     uploadTargetFolderId.value = null
   }
@@ -385,11 +418,12 @@ function onHistoryOpen() {
 
       <!-- ---------------- Right: Source panel ---------------- -->
       <div class="flex flex-col bg-canvas-soft/40" :style="{ width: sourceWidth }">
-        <!-- Hidden file input shared by all upload entry points -->
+        <!-- Hidden file input shared by all upload entry points (multi-select) -->
         <input
           ref="fileInput"
           type="file"
           accept="application/pdf,.pdf"
+          multiple
           class="hidden"
           @change="onFileSelected"
         />
@@ -459,7 +493,11 @@ function onHistoryOpen() {
 
             <p v-if="uploading" class="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
               <AppIcon name="spinner" class="h-3.5 w-3.5 animate-spin text-accent-soft" />
-              Uploading &amp; processing — this can take a minute. Keep this tab open.
+              {{ uploadProgress || 'Uploading…' }}
+            </p>
+            <p v-else class="mt-2 flex items-start gap-1.5 text-xs text-ink-faint">
+              <AppIcon name="sparkles" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-soft" />
+              Processing runs in the background — you can keep working while documents index.
             </p>
 
             <!-- Missing Gemini key (403): prominent, actionable banner. -->
@@ -485,13 +523,21 @@ function onHistoryOpen() {
               </RouterLink>
             </div>
 
-            <!-- Upload error -->
+            <!-- Upload error (may list multiple failures across a batch) -->
             <div
               v-else-if="uploadError"
               class="mt-2.5 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
             >
               <AppIcon name="alert" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span class="min-w-0 flex-1">{{ uploadError }}</span>
+              <span class="min-w-0 flex-1 whitespace-pre-line">{{ uploadError }}</span>
+              <button
+                type="button"
+                class="shrink-0 font-medium underline underline-offset-2"
+                aria-label="Dismiss upload error"
+                @click="uploadError = ''"
+              >
+                Dismiss
+              </button>
             </div>
           </div>
 
@@ -504,6 +550,7 @@ function onHistoryOpen() {
             @open-document="onTreeOpenDocument"
             @new-subject="showNewSubject = true"
             @upload-into="onUploadInto"
+            @close-document="closeViewer"
           />
         </template>
       </div>

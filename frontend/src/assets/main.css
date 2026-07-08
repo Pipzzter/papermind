@@ -46,6 +46,7 @@
   /* --- Functional --- */
   --color-success: #4ade80;
   --color-danger: #fb7185;
+  --color-warn: #fbbf24;
 
   /* --- Radius scale --- */
   --radius-xl2: 1.125rem;

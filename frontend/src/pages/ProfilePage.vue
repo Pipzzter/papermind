@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { subjectsApi, usersApi } from '@/api/services'
+import { userInitial as computeUserInitial } from '@/utils/userInitial'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
@@ -13,6 +14,7 @@ const auth = useAuthStore()
 // --- Subjects (owned) ---
 const subjects = ref<Subject[]>([])
 const subjectsLoading = ref(true)
+const subjectsError = ref('')
 const ownedSubjects = computed(() => subjects.value.filter((s) => s.is_owner))
 const showNewSubject = ref(false)
 
@@ -25,11 +27,14 @@ const keyError = ref('')
 
 async function loadSubjects() {
   subjectsLoading.value = true
+  subjectsError.value = ''
   try {
     const res = await subjectsApi.list()
     subjects.value = res.subjects
   } catch (e) {
     console.error('Failed to load subjects:', e)
+    subjectsError.value =
+      e instanceof Error ? e.message : 'Could not load your subjects. Please try again.'
   } finally {
     subjectsLoading.value = false
   }
@@ -84,11 +89,16 @@ function onSubjectCreated(subject: Subject) {
   showNewSubject.value = false
 }
 
-const userInitial = computed(() => {
-  const u = auth.user
-  if (!u) return '?'
-  return (u.full_name || u.email).charAt(0).toUpperCase()
-})
+function onSubjectUpdated(updated: Subject) {
+  const idx = subjects.value.findIndex((s) => s.id === updated.id)
+  if (idx !== -1) subjects.value.splice(idx, 1, updated)
+}
+
+function onSubjectDeleted(subjectId: number) {
+  subjects.value = subjects.value.filter((s) => s.id !== subjectId)
+}
+
+const userInitial = computed(() => computeUserInitial(auth.user))
 </script>
 
 <template>
@@ -159,7 +169,9 @@ const userInitial = computed(() => {
               name="key"
               class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
             />
+            <label for="gemini-key-input" class="sr-only">Gemini API key</label>
             <input
+              id="gemini-key-input"
               v-model="geminiKey"
               type="password"
               autocomplete="off"
@@ -212,6 +224,20 @@ const userInitial = computed(() => {
             <div v-for="n in 3" :key="n" class="h-14 animate-pulse rounded-xl2 border border-line bg-surface/60" />
           </div>
 
+          <!-- Load failure: visible error + retry (was console.error-only). -->
+          <div
+            v-else-if="subjectsError"
+            class="flex flex-col items-center rounded-xl2 border border-danger/40 bg-danger/10 px-6 py-8 text-center"
+          >
+            <AppIcon name="alert" class="h-6 w-6 text-danger" />
+            <p class="mt-2 text-sm font-medium text-danger">Couldn't load your subjects</p>
+            <p class="mt-1 max-w-sm text-xs text-ink-muted">{{ subjectsError }}</p>
+            <button type="button" class="btn-ghost mt-4 px-4 py-2 text-sm" @click="loadSubjects">
+              <AppIcon name="spinner" class="h-4 w-4" />
+              Try again
+            </button>
+          </div>
+
           <div
             v-else-if="ownedSubjects.length === 0"
             class="flex flex-col items-center rounded-xl2 border border-dashed border-line px-6 py-10 text-center"
@@ -226,7 +252,13 @@ const userInitial = computed(() => {
           </div>
 
           <div v-else class="space-y-2.5">
-            <SubjectMembers v-for="subject in ownedSubjects" :key="subject.id" :subject="subject" />
+            <SubjectMembers
+              v-for="subject in ownedSubjects"
+              :key="subject.id"
+              :subject="subject"
+              @updated="onSubjectUpdated"
+              @deleted="onSubjectDeleted"
+            />
           </div>
         </div>
       </section>

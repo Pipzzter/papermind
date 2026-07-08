@@ -16,7 +16,7 @@
  * The upload UI + is_global toggle + Gemini-key banner are kept functionally
  * unchanged (Session 5 rebuilds them against Session 3's new API).
  */
-import { ref, onMounted, watch, computed } from 'vue'
+import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
@@ -109,6 +109,12 @@ onMounted(async () => {
   }
 })
 
+// Stop every ingestion-status poll when leaving the chat page so timers don't
+// leak (the store keeps them running while docs ingest; the view owns teardown).
+onUnmounted(() => {
+  materials.stopAllPolling()
+})
+
 // When the selected subject changes, load its conversation history and restore
 // the last-open conversation from localStorage (fixes "refresh wipes the chat").
 // A folder change (same subject) does NOT wipe the conversation — folder only
@@ -130,12 +136,46 @@ watch(
 )
 
 // ============================================================
-// Resizable panel
+// Resizable panel — width (percentage for the right panel) persists to
+// localStorage so it survives refreshes; supports mouse AND touch dragging.
 // ============================================================
-const panelWidth = ref(40) // percentage for right panel
+const PANEL_WIDTH_KEY = 'papermind_chat_panel_width'
+const MIN_PANEL = 20
+const MAX_PANEL = 60
+
+function readPanelWidth(): number {
+  try {
+    const raw = localStorage.getItem(PANEL_WIDTH_KEY)
+    const n = raw !== null ? Number(raw) : NaN
+    if (Number.isFinite(n)) return Math.max(MIN_PANEL, Math.min(MAX_PANEL, n))
+  } catch {
+    /* ignore storage failures */
+  }
+  return 40
+}
+
+const panelWidth = ref(readPanelWidth())
 const isDragging = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
 
+/** Convert a client X coordinate to a clamped right-panel percentage. */
+function widthFromClientX(clientX: number): number {
+  if (!containerRef.value) return panelWidth.value
+  const rect = containerRef.value.getBoundingClientRect()
+  const x = clientX - rect.left
+  const pct = ((rect.width - x) / rect.width) * 100
+  return Math.max(MIN_PANEL, Math.min(MAX_PANEL, pct))
+}
+
+function persistPanelWidth() {
+  try {
+    localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(panelWidth.value)))
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+// --- Mouse dragging ---
 function startDrag(e: MouseEvent) {
   isDragging.value = true
   e.preventDefault()
@@ -143,16 +183,50 @@ function startDrag(e: MouseEvent) {
   document.addEventListener('mouseup', stopDrag)
 }
 function onDrag(e: MouseEvent) {
-  if (!isDragging.value || !containerRef.value) return
-  const rect = containerRef.value.getBoundingClientRect()
-  const x = e.clientX - rect.left
-  const pct = ((rect.width - x) / rect.width) * 100
-  panelWidth.value = Math.max(20, Math.min(60, pct))
+  if (!isDragging.value) return
+  panelWidth.value = widthFromClientX(e.clientX)
 }
 function stopDrag() {
   isDragging.value = false
   document.removeEventListener('mousemove', onDrag)
   document.removeEventListener('mouseup', stopDrag)
+  persistPanelWidth()
+}
+
+// --- Touch dragging (cheap parity with mouse) ---
+function startTouchDrag() {
+  isDragging.value = true
+  document.addEventListener('touchmove', onTouchDrag, { passive: false })
+  document.addEventListener('touchend', stopTouchDrag)
+  document.addEventListener('touchcancel', stopTouchDrag)
+}
+function onTouchDrag(e: TouchEvent) {
+  if (!isDragging.value) return
+  const touch = e.touches[0]
+  if (!touch) return
+  e.preventDefault() // stop the page scrolling while dragging the divider
+  panelWidth.value = widthFromClientX(touch.clientX)
+}
+function stopTouchDrag() {
+  isDragging.value = false
+  document.removeEventListener('touchmove', onTouchDrag)
+  document.removeEventListener('touchend', stopTouchDrag)
+  document.removeEventListener('touchcancel', stopTouchDrag)
+  persistPanelWidth()
+}
+
+// Keyboard resize on the separator (accessibility): arrows nudge the width.
+function onDividerKey(e: KeyboardEvent) {
+  const step = e.shiftKey ? 10 : 4
+  if (e.key === 'ArrowLeft') {
+    panelWidth.value = Math.min(MAX_PANEL, panelWidth.value + step)
+  } else if (e.key === 'ArrowRight') {
+    panelWidth.value = Math.max(MIN_PANEL, panelWidth.value - step)
+  } else {
+    return
+  }
+  e.preventDefault()
+  persistPanelWidth()
 }
 
 const chatWidth = computed(() => `${100 - panelWidth.value}%`)
@@ -180,33 +254,60 @@ function onUploadInto(payload: { subjectId: number; folderId: number | null }) {
   fileInput.value?.click()
 }
 
+/** Progress label while a batch of uploads is in flight (e.g. "Uploading 2/3…"). */
+const uploadProgress = ref('')
+
 async function onFileSelected(e: Event) {
   const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = Array.from(input.files ?? [])
   // Reset the input so selecting the same file again re-triggers change.
   input.value = ''
   const subjectId = uploadTargetSubjectId.value
-  if (!file || subjectId === null || uploading.value) return
+  const folderId = uploadTargetFolderId.value
+  if (files.length === 0 || subjectId === null || uploading.value) return
 
-  if (!file.name.toLowerCase().endsWith('.pdf')) {
-    uploadError.value = 'Please choose a PDF file.'
+  // Split PDFs from anything else up front; only PDFs are uploaded.
+  const pdfs = files.filter((f) => f.name.toLowerCase().endsWith('.pdf'))
+  const skipped = files.length - pdfs.length
+  if (pdfs.length === 0) {
+    uploadError.value =
+      files.length === 1 ? 'Please choose a PDF file.' : 'None of the selected files are PDFs.'
+    uploadTargetSubjectId.value = null
+    uploadTargetFolderId.value = null
     return
   }
 
   uploading.value = true
   uploadError.value = ''
   uploadNeedsKey.value = false
+  const failures: string[] = []
   try {
-    await materials.uploadDocument(subjectId, file, uploadIsGlobal.value, uploadTargetFolderId.value)
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 403) {
-      // Backend signals a missing Gemini key on 403 for upload/chat.
-      uploadNeedsKey.value = true
-    } else {
-      uploadError.value = err instanceof Error ? err.message : 'Upload failed.'
+    // Sequential uploads: each returns a `pending` document that's tracked
+    // independently via the store's status polling.
+    for (let i = 0; i < pdfs.length; i++) {
+      uploadProgress.value = pdfs.length > 1 ? `Uploading ${i + 1}/${pdfs.length}…` : 'Uploading…'
+      try {
+        await materials.uploadDocument(subjectId, pdfs[i]!, uploadIsGlobal.value, folderId)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403) {
+          // Missing Gemini key: stop the batch — the rest would fail identically.
+          uploadNeedsKey.value = true
+          break
+        }
+        failures.push(`${pdfs[i]!.name}: ${err instanceof Error ? err.message : 'upload failed'}`)
+      }
+    }
+    if (failures.length > 0) {
+      uploadError.value =
+        failures.length === 1
+          ? failures[0]!
+          : `${failures.length} uploads failed:\n${failures.join('\n')}`
+    } else if (skipped > 0) {
+      uploadError.value = `Skipped ${skipped} non-PDF file${skipped === 1 ? '' : 's'}.`
     }
   } finally {
     uploading.value = false
+    uploadProgress.value = ''
     uploadTargetSubjectId.value = null
     uploadTargetFolderId.value = null
   }
@@ -366,30 +467,38 @@ function onHistoryOpen() {
         />
       </div>
 
-      <!-- ---------------- Resizable divider ---------------- -->
+      <!-- ---------------- Resizable divider (mouse + touch + keyboard) ---------------- -->
       <div
-        class="group relative w-px shrink-0 cursor-col-resize bg-line"
+        class="group relative w-px shrink-0 cursor-col-resize touch-none bg-line focus-visible:outline-none"
         role="separator"
         aria-orientation="vertical"
+        aria-label="Resize chat and materials panels"
+        :aria-valuenow="Math.round(100 - panelWidth)"
+        aria-valuemin="40"
+        aria-valuemax="80"
+        tabindex="0"
         @mousedown="startDrag"
+        @touchstart="startTouchDrag"
+        @keydown="onDividerKey"
       >
         <span
           class="absolute inset-y-0 -left-1.5 -right-1.5 transition-colors"
-          :class="isDragging ? '' : 'group-hover:bg-accent/20'"
+          :class="isDragging ? '' : 'group-hover:bg-accent/20 group-focus-visible:bg-accent/20'"
         />
         <span
           class="absolute inset-y-0 left-0 w-px transition-colors"
-          :class="isDragging ? 'bg-accent' : 'group-hover:bg-accent/60'"
+          :class="isDragging ? 'bg-accent' : 'group-hover:bg-accent/60 group-focus-visible:bg-accent/60'"
         />
       </div>
 
       <!-- ---------------- Right: Source panel ---------------- -->
       <div class="flex flex-col bg-canvas-soft/40" :style="{ width: sourceWidth }">
-        <!-- Hidden file input shared by all upload entry points -->
+        <!-- Hidden file input shared by all upload entry points (multi-select) -->
         <input
           ref="fileInput"
           type="file"
           accept="application/pdf,.pdf"
+          multiple
           class="hidden"
           @change="onFileSelected"
         />
@@ -459,7 +568,11 @@ function onHistoryOpen() {
 
             <p v-if="uploading" class="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
               <AppIcon name="spinner" class="h-3.5 w-3.5 animate-spin text-accent-soft" />
-              Uploading &amp; processing — this can take a minute. Keep this tab open.
+              {{ uploadProgress || 'Uploading…' }}
+            </p>
+            <p v-else class="mt-2 flex items-start gap-1.5 text-xs text-ink-faint">
+              <AppIcon name="sparkles" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-soft" />
+              Processing runs in the background — you can keep working while documents index.
             </p>
 
             <!-- Missing Gemini key (403): prominent, actionable banner. -->
@@ -485,13 +598,21 @@ function onHistoryOpen() {
               </RouterLink>
             </div>
 
-            <!-- Upload error -->
+            <!-- Upload error (may list multiple failures across a batch) -->
             <div
               v-else-if="uploadError"
               class="mt-2.5 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
             >
               <AppIcon name="alert" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span class="min-w-0 flex-1">{{ uploadError }}</span>
+              <span class="min-w-0 flex-1 whitespace-pre-line">{{ uploadError }}</span>
+              <button
+                type="button"
+                class="shrink-0 font-medium underline underline-offset-2"
+                aria-label="Dismiss upload error"
+                @click="uploadError = ''"
+              >
+                Dismiss
+              </button>
             </div>
           </div>
 
@@ -504,6 +625,7 @@ function onHistoryOpen() {
             @open-document="onTreeOpenDocument"
             @new-subject="showNewSubject = true"
             @upload-into="onUploadInto"
+            @close-document="closeViewer"
           />
         </template>
       </div>

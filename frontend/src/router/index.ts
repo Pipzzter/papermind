@@ -17,6 +17,18 @@ const router = createRouter({
       meta: { public: true },
     },
     {
+      path: '/forgot-password',
+      name: 'forgot-password',
+      component: () => import('@/pages/ForgotPasswordPage.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/reset-password',
+      name: 'reset-password',
+      component: () => import('@/pages/ResetPasswordPage.vue'),
+      meta: { public: true },
+    },
+    {
       path: '/',
       name: 'home',
       component: () => import('@/pages/HomePage.vue'),
@@ -46,6 +58,14 @@ const router = createRouter({
       name: 'study',
       component: () => import('@/pages/StudyPage.vue'),
     },
+    {
+      // Catch-all 404 for unknown URLs (previously rendered blank). The guard
+      // special-cases this route so it renders for both authed + guest users
+      // instead of bouncing. Keep this LAST.
+      path: '/:pathMatch(.*)*',
+      name: 'not-found',
+      component: () => import('@/pages/NotFoundPage.vue'),
+    },
   ],
 })
 
@@ -58,6 +78,10 @@ const router = createRouter({
 router.beforeEach((to) => {
   const auth = useAuthStore()
   const isPublic = to.meta.public === true
+
+  // The 404 page renders for everyone (never redirect an unknown URL to
+  // /login or /home — show the themed not-found instead).
+  if (to.name === 'not-found') return true
 
   if (!auth.isAuthenticated && !isPublic) {
     return { name: 'login', query: { redirect: to.fullPath } }

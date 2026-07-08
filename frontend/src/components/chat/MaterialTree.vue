@@ -14,6 +14,7 @@
 import { computed, reactive, ref, nextTick, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import MaterialTreeNode from './MaterialTreeNode.vue'
+import DocumentStatusChip from './DocumentStatusChip.vue'
 import {
   buildTree,
   isSelfOrDescendant,
@@ -43,7 +44,26 @@ const emit = defineEmits<{
   (e: 'delete-folder', payload: { folderId: number }): void
   /** Open the file picker targeting this folder (null = subject root). */
   (e: 'upload-into', folderId: number | null): void
+  /** Re-run ingestion for a failed document. */
+  (e: 'retry-document', documentId: number): void
+  /** Delete a document. */
+  (e: 'delete-document', payload: { documentId: number; filename: string }): void
+  /** Open the keyboard "Move to…" folder picker for a document. */
+  (e: 'move-document-to', documentId: number): void
 }>()
+
+/** Ids of documents whose re-ingest request is currently in flight. */
+const retryingDocIds = ref<Set<number>>(new Set())
+function setRetrying(id: number, on: boolean) {
+  const next = new Set(retryingDocIds.value)
+  if (on) next.add(id)
+  else next.delete(id)
+  retryingDocIds.value = next
+}
+/** Only `completed` documents can be opened / chatted about. */
+function isDocOpenable(doc: DocumentInfo): boolean {
+  return doc.status === 'completed'
+}
 
 // --- Tree structure (rebuilt whenever the flat lists change) ---
 const tree = computed(() => buildTree(props.folders, props.documents))
@@ -78,6 +98,12 @@ const dragFolderId = ref<number | null>(null)
 const dropTargetFolderId = ref<number | null>(null)
 /** True when the ROOT drop zone is the active drop target. */
 const rootIsDropTarget = ref(false)
+/**
+ * Set when a folder row's dragleave has scheduled a deferred highlight clear.
+ * A subsequent dragover cancels it — this is what keeps the drop highlight from
+ * flickering as the pointer moves between a folder row and its sibling doc rows.
+ */
+let pendingLeaveClear = false
 
 function clearDrag() {
   dragKind.value = null
@@ -85,6 +111,7 @@ function clearDrag() {
   dragFolderId.value = null
   dropTargetFolderId.value = null
   rootIsDropTarget.value = false
+  pendingLeaveClear = false
 }
 
 /**
@@ -156,7 +183,21 @@ const ctx: TreeContext = {
   },
 
   openDocument(doc: DocumentInfo) {
+    // Guard: only completed documents are viewable/chattable.
+    if (!isDocOpenable(doc)) return
     emit('open-document', doc)
+  },
+  retryDocument(documentId: number) {
+    emit('retry-document', documentId)
+  },
+  deleteDocument(documentId: number, filename: string) {
+    emit('delete-document', { documentId, filename })
+  },
+  moveDocumentTo(documentId: number) {
+    emit('move-document-to', documentId)
+  },
+  isRetrying(documentId: number) {
+    return retryingDocIds.value.has(documentId)
   },
 
   selectFolder(id: number) {
@@ -224,6 +265,10 @@ const ctx: TreeContext = {
     if (canDropOnFolder(folderId)) {
       e.preventDefault()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+      // A fresh dragover cancels any pending "clear" from a sibling row's leave,
+      // which is what previously caused the highlight to flicker when the pointer
+      // crossed from a folder row onto one of its (sibling) document rows.
+      pendingLeaveClear = false
       dropTargetFolderId.value = folderId
       rootIsDropTarget.value = false
     }
@@ -233,7 +278,18 @@ const ctx: TreeContext = {
     const related = e.relatedTarget as Node | null
     const current = e.currentTarget as HTMLElement
     if (related && current.contains(related)) return
-    if (dropTargetFolderId.value === folderId) dropTargetFolderId.value = null
+    // Defer the clear by a microtask: because a folder row and its document rows
+    // are SEPARATE sibling elements that map to the same folder id, moving between
+    // them fires leave-then-over. Deferring lets the follow-up dragover cancel the
+    // clear, so the highlight stays steady instead of flickering.
+    if (dropTargetFolderId.value !== folderId) return
+    pendingLeaveClear = true
+    queueMicrotask(() => {
+      if (pendingLeaveClear && dropTargetFolderId.value === folderId) {
+        dropTargetFolderId.value = null
+      }
+      pendingLeaveClear = false
+    })
   },
   onDropOnFolder(folderId: number, e: DragEvent) {
     e.preventDefault()
@@ -311,9 +367,11 @@ const isEmpty = computed(
   () => tree.value.rootFolders.length === 0 && tree.value.rootDocuments.length === 0,
 )
 
-// Expose helpers for the parent toolbar (create a root folder, upload to root).
+// Expose helpers for the parent toolbar (create a root folder, upload to root)
+// and per-document retry state so the parent can toggle spinners on re-ingest.
 defineExpose({
   createRootFolder: () => openCreateFolder(null),
+  setRetrying,
 })
 </script>
 
@@ -385,7 +443,15 @@ defineExpose({
         >
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 py-2 text-left"
+            class="flex min-w-0 flex-1 items-center gap-2 py-2 text-left disabled:cursor-default"
+            :disabled="doc.status !== 'completed'"
+            :title="
+              doc.status === 'completed'
+                ? undefined
+                : doc.status === 'failed'
+                  ? 'Processing failed — retry to make this document chattable.'
+                  : 'Still processing — you can open it once ingestion completes.'
+            "
             @click="ctx.openDocument(doc)"
           >
             <span class="grid h-5 w-5 shrink-0 place-items-center text-ink-muted">
@@ -393,8 +459,11 @@ defineExpose({
             </span>
             <span class="min-w-0 flex-1">
               <span
-                class="flex items-center gap-1.5 truncate text-sm text-ink-soft group-hover/doc:text-ink"
-                :class="activeDocumentId === doc.id ? '!text-ink' : ''"
+                class="flex items-center gap-1.5 truncate text-sm group-hover/doc:text-ink"
+                :class="[
+                  activeDocumentId === doc.id ? '!text-ink' : '',
+                  doc.status === 'completed' ? 'text-ink-soft' : 'text-ink-muted',
+                ]"
               >
                 <span class="truncate">{{ doc.filename }}</span>
                 <AppIcon
@@ -403,11 +472,43 @@ defineExpose({
                   class="h-3 w-3 shrink-0 text-ink-faint"
                 />
               </span>
-              <span class="block text-xs text-ink-faint">
-                {{ doc.total_pages }} page{{ doc.total_pages === 1 ? '' : 's' }}
+              <span class="mt-0.5 flex items-center gap-1.5">
+                <DocumentStatusChip
+                  v-if="doc.status !== 'completed' || doc.error_message"
+                  :doc="doc"
+                  :retrying="ctx.isRetrying(doc.id)"
+                  @retry="ctx.retryDocument(doc.id)"
+                />
+                <span class="text-xs text-ink-faint">
+                  {{ doc.total_pages }} page{{ doc.total_pages === 1 ? '' : 's' }}
+                </span>
               </span>
             </span>
           </button>
+
+          <!-- Row actions (reveal on hover / focus) -->
+          <div
+            class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/doc:opacity-100 focus-within:opacity-100"
+          >
+            <button
+              type="button"
+              class="grid h-6 w-6 place-items-center rounded text-ink-faint transition-colors hover:bg-surface-hover hover:text-accent-soft"
+              title="Move to…"
+              aria-label="Move document to another folder"
+              @click.stop="ctx.moveDocumentTo(doc.id)"
+            >
+              <AppIcon name="move" class="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              class="grid h-6 w-6 place-items-center rounded text-ink-faint transition-colors hover:bg-surface-hover hover:text-danger"
+              title="Delete document"
+              aria-label="Delete document"
+              @click.stop="ctx.deleteDocument(doc.id, doc.filename)"
+            >
+              <AppIcon name="trash" class="h-3.5 w-3.5" />
+            </button>
+          </div>
         </li>
       </ul>
 

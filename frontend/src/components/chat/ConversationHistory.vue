@@ -15,6 +15,7 @@
  */
 import { ref, computed, nextTick } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import { useChatStore } from '@/stores/chat'
 import type { ConversationInfo } from '@/types'
 
@@ -102,17 +103,28 @@ async function commitRename(c: ConversationInfo) {
   }
 }
 
-async function onDelete(c: ConversationInfo) {
-  const ok = window.confirm(`Delete “${titleFor(c)}”? This cannot be undone.`)
-  if (!ok) return
-  busyId.value = c.id
-  actionError.value = ''
+// --- Delete confirm (styled modal; replaces window.confirm) ---
+const toDelete = ref<ConversationInfo | null>(null)
+const deleting = ref(false)
+const deleteError = ref('')
+
+function onDelete(c: ConversationInfo) {
+  deleteError.value = ''
+  toDelete.value = c
+}
+
+async function confirmDelete() {
+  const c = toDelete.value
+  if (!c) return
+  deleting.value = true
+  deleteError.value = ''
   try {
     await chat.deleteConversation(props.subjectId, c.id)
+    toDelete.value = null
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : 'Delete failed.'
+    deleteError.value = e instanceof Error ? e.message : 'Delete failed.'
   } finally {
-    busyId.value = null
+    deleting.value = false
   }
 }
 </script>
@@ -265,5 +277,18 @@ async function onDelete(c: ConversationInfo) {
         </li>
       </ul>
     </div>
+
+    <!-- Delete confirm (styled; replaces window.confirm) -->
+    <ConfirmModal
+      v-if="toDelete"
+      :title="`Delete “${titleFor(toDelete)}”?`"
+      message="This permanently deletes the conversation. This cannot be undone."
+      confirm-label="Delete chat"
+      danger
+      :loading="deleting"
+      :error="deleteError"
+      @confirm="confirmDelete"
+      @cancel="toDelete = null"
+    />
   </div>
 </template>

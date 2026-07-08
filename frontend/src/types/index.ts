@@ -3,6 +3,8 @@ export interface User {
   email: string
   full_name: string | null
   has_gemini_key: boolean
+  /** Whether this user is an administrator (may publish globally, delete any subject). */
+  is_admin: boolean
 }
 
 /** A lighter user shape returned by member/user-list endpoints (no key flag). */
@@ -56,6 +58,13 @@ export interface UpdateSubjectRequest {
   description?: string
 }
 
+/**
+ * Ingestion lifecycle of a document. Uploads return `pending` immediately (202);
+ * a background worker moves it through `processing` to a terminal `completed` or
+ * `failed`. Only `completed` documents are chattable / viewable targets.
+ */
+export type DocumentStatus = 'pending' | 'processing' | 'completed' | 'failed'
+
 export interface DocumentInfo {
   id: number
   subject_id: number
@@ -66,6 +75,29 @@ export interface DocumentInfo {
   owner_id: number
   /** Parent folder id, or null when the document sits at the subject root. */
   folder_id: number | null
+  // --- Ingestion status (Session 3 background pipeline; see INGESTION-API.md) ---
+  /** Current ingestion state. */
+  status: DocumentStatus
+  /** Total pages the worker will process; null until it opens the PDF. */
+  page_count: number | null
+  /** Pages processed so far (drives the progress bar). */
+  pages_processed: number
+  /** Failure reason (or a partial-failure warning on `completed`); null otherwise. */
+  error_message: string | null
+  /** ISO timestamp set when ingestion completed; null until then. */
+  ingested_at: string | null
+}
+
+/** Response from GET /documents/{id}/status while polling ingestion progress. */
+export interface IngestionStatus {
+  document_id: number
+  filename: string
+  status: DocumentStatus
+  page_count: number | null
+  pages_processed: number
+  total_chunks: number
+  error_message: string | null
+  ingested_at: string | null
 }
 
 /** A folder used to organise a subject's materials into a nested tree. */
@@ -82,12 +114,11 @@ export interface FolderListResponse {
   folders: Folder[]
 }
 
-export interface DocumentUploadResponse {
-  document_id: number
-  filename: string
-  total_pages: number
-  total_chunks: number
-}
+/**
+ * Upload now returns 202 with the freshly-created document in `pending` state
+ * (ingestion runs in the background). Same shape as a list/move DocumentInfo.
+ */
+export type DocumentUploadResponse = DocumentInfo
 
 export interface DocumentListResponse {
   documents: DocumentInfo[]

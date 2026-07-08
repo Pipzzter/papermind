@@ -9,8 +9,17 @@ import { ApiError } from '@/api/client'
 import type { Subject, UserSummary } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
+import SubjectSettingsModal from './SubjectSettingsModal.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 
 const props = defineProps<{ subject: Subject }>()
+
+const emit = defineEmits<{
+  /** The subject was edited (name/description/visibility). */
+  (e: 'updated', subject: Subject): void
+  /** The subject was deleted — the parent should drop it from its list. */
+  (e: 'deleted', subjectId: number): void
+}>()
 
 const expanded = ref(false)
 const loaded = ref(false)
@@ -21,6 +30,38 @@ const newEmail = ref('')
 const adding = ref(false)
 const error = ref('')
 const removingId = ref<number | null>(null)
+
+// --- Subject settings (edit) + delete (type-to-confirm) ---
+const showSettings = ref(false)
+const showDelete = ref(false)
+const deleting = ref(false)
+const deleteError = ref('')
+
+function onUpdated(subject: Subject) {
+  showSettings.value = false
+  emit('updated', subject)
+}
+
+async function confirmDelete() {
+  if (deleting.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await subjectsApi.delete(props.subject.id)
+    showDelete.value = false
+    showSettings.value = false
+    emit('deleted', props.subject.id)
+  } catch (e) {
+    deleteError.value =
+      e instanceof ApiError && e.status === 403
+        ? 'You do not have permission to delete this subject.'
+        : e instanceof Error
+          ? e.message
+          : 'Failed to delete subject.'
+  } finally {
+    deleting.value = false
+  }
+}
 
 async function loadMembers() {
   loading.value = true
@@ -87,40 +128,51 @@ async function removeMember(member: UserSummary) {
 
 <template>
   <div class="rounded-xl2 border border-line bg-surface-soft/60">
-    <!-- Header / toggle -->
-    <button
-      type="button"
-      class="flex w-full items-center gap-3 px-4 py-3 text-left"
-      :aria-expanded="expanded"
-      @click="toggle"
-    >
-      <span
-        class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-surface-strong text-accent-soft"
+    <!-- Header / toggle + settings -->
+    <div class="flex w-full items-center gap-1 px-2 py-2">
+      <button
+        type="button"
+        class="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface-soft"
+        :aria-expanded="expanded"
+        @click="toggle"
       >
-        <AppIcon name="book" class="h-4 w-4" />
-      </span>
-      <span class="min-w-0 flex-1">
-        <span class="block truncate text-sm font-medium text-ink">{{ subject.name }}</span>
-        <span class="mt-0.5 flex items-center gap-2 text-xs text-ink-muted">
-          <span class="inline-flex items-center gap-1">
-            <AppIcon name="users" class="h-3.5 w-3.5" />
-            {{ subject.member_count }} member{{ subject.member_count === 1 ? '' : 's' }}
-          </span>
-          <span
-            v-if="subject.is_global"
-            class="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-1.5 py-0.5 text-[0.7rem] text-ink-muted"
-          >
-            <AppIcon name="globe" class="h-3 w-3" />
-            Global
+        <span
+          class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-surface-strong text-accent-soft"
+        >
+          <AppIcon name="book" class="h-4 w-4" />
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="block truncate text-sm font-medium text-ink">{{ subject.name }}</span>
+          <span class="mt-0.5 flex items-center gap-2 text-xs text-ink-muted">
+            <span class="inline-flex items-center gap-1">
+              <AppIcon name="users" class="h-3.5 w-3.5" />
+              {{ subject.member_count }} member{{ subject.member_count === 1 ? '' : 's' }}
+            </span>
+            <span
+              v-if="subject.is_global"
+              class="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-1.5 py-0.5 text-[0.7rem] text-ink-muted"
+            >
+              <AppIcon name="globe" class="h-3 w-3" />
+              Public
+            </span>
           </span>
         </span>
-      </span>
-      <AppIcon
-        name="chevron-right"
-        class="h-4 w-4 shrink-0 text-ink-muted transition-transform"
-        :class="expanded ? 'rotate-90' : ''"
-      />
-    </button>
+        <AppIcon
+          name="chevron-right"
+          class="h-4 w-4 shrink-0 text-ink-muted transition-transform"
+          :class="expanded ? 'rotate-90' : ''"
+        />
+      </button>
+      <button
+        type="button"
+        class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
+        title="Subject settings"
+        :aria-label="`Settings for ${subject.name}`"
+        @click="showSettings = true"
+      >
+        <AppIcon name="settings" class="h-4 w-4" />
+      </button>
+    </div>
 
     <!-- Body -->
     <div v-if="expanded" class="border-t border-line px-4 py-4">
@@ -136,6 +188,7 @@ async function removeMember(member: UserSummary) {
           <input
             v-model="newEmail"
             type="email"
+            :aria-label="`Add a member to ${subject.name} by email`"
             placeholder="Add member by email…"
             :disabled="adding"
             class="w-full rounded-xl border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:opacity-50"
@@ -189,5 +242,28 @@ async function removeMember(member: UserSummary) {
         </li>
       </ul>
     </div>
+
+    <!-- Subject settings (rename / description / publish + delete launcher) -->
+    <SubjectSettingsModal
+      v-if="showSettings"
+      :subject="subject"
+      @updated="onUpdated"
+      @request-delete="showDelete = true"
+      @close="showSettings = false"
+    />
+
+    <!-- Destructive delete: type the subject name to confirm -->
+    <ConfirmModal
+      v-if="showDelete"
+      :title="`Delete “${subject.name}”?`"
+      message="This permanently deletes the subject and every document, folder and chat inside it. This cannot be undone."
+      :confirm-phrase="subject.name"
+      confirm-label="Delete subject"
+      danger
+      :loading="deleting"
+      :error="deleteError"
+      @confirm="confirmDelete"
+      @cancel="showDelete = false"
+    />
   </div>
 </template>

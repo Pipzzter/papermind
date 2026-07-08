@@ -53,6 +53,14 @@ export interface TreeContext {
 
   // --- document actions ---
   openDocument(doc: DocumentInfo): void
+  /** Re-run ingestion for a failed document. */
+  retryDocument(documentId: number): void
+  /** Delete a document (opens a styled confirm in the parent). */
+  deleteDocument(documentId: number, filename: string): void
+  /** Open the keyboard "Move to…" folder picker for a document. */
+  moveDocumentTo(documentId: number): void
+  /** True while a re-ingest request for this document is in flight. */
+  isRetrying(documentId: number): boolean
 
   // --- folder actions ---
   /** Select this folder as the active chat context. */
@@ -156,9 +164,4 @@ export function isSelfOrDescendant(
     if (kids) stack.push(...kids)
   }
   return false
-}
-
-/** Collect every folder id under (and including) the tree, for "expand all". */
-export function allFolderIds(folders: Folder[]): number[] {
-  return folders.map((f) => f.id)
 }

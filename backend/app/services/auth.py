@@ -2,7 +2,7 @@ import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 from app.core.config import get_settings
 from app.core.security import create_access_token, get_password_hash, verify_password
@@ -42,13 +42,119 @@ class AuthService:
     async def authenticate_user(self, email: str, password: str) -> user_models.User:
         user = await self.user_service.get_by_email(email)
         logger.info("Authenticating user %s", email)
-        if not user or not verify_password(password, user.hashed_password):
+        # A Google-only account has ``hashed_password IS NULL`` — reject password
+        # login for it cleanly (as invalid credentials) instead of passing None to
+        # ``verify_password`` (which would crash). Same generic message so this
+        # cannot be used to probe which accounts are Google-only.
+        if (
+            not user
+            or user.hashed_password is None
+            or not verify_password(password, user.hashed_password)
+        ):
             logger.warning("Failed authentication for %s", email)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials"
             )
         # Promote pre-existing accounts whose email is (now) in ADMIN_EMAILS, so
         # bootstrapping an admin does not require re-registration.
+        if _is_admin_email(user.email) and not user.is_admin:
+            user.is_admin = True
+            self.session.add(user)
+            await self.session.commit()
+            await self.session.refresh(user)
+            logger.info("Promoted user %s to admin via ADMIN_EMAILS", user.email)
+        return user
+
+    async def authenticate_google_user(
+        self, idinfo: dict[str, Any]
+    ) -> user_models.User:
+        """Resolve (or create) the app user for a *verified* Google ID token.
+
+        ``idinfo`` is the already-verified claim dict from
+        ``google.oauth2.id_token.verify_oauth2_token`` — the caller MUST have
+        verified the signature/audience and checked ``email_verified`` before
+        calling this. Resolution follows DECISIONS D3:
+
+        1. A user with this ``google_id`` (Google ``sub``) exists -> log in.
+        2. Else a user with this verified ``email`` exists -> link (set
+           ``google_id``; fill ``avatar_url``/``full_name`` only if empty) and
+           log in. Safe because Google asserted ``email_verified``.
+        3. Else create a new Google-only user (``hashed_password = NULL``).
+
+        Admin bootstrap (ADMIN_EMAILS) is applied the same way as password
+        login/registration so a Google sign-in for an admin email is an admin.
+        """
+        google_id = str(idinfo["sub"])
+        email = str(idinfo["email"])
+        full_name = idinfo.get("name")
+        avatar_url = idinfo.get("picture")
+
+        # 1) Existing Google account (by sub).
+        result = await self.session.execute(
+            select(user_models.User).where(
+                user_models.User.google_id == google_id
+            )
+        )
+        user = result.scalar_one_or_none()
+        if user is not None:
+            logger.info("Google login for existing google_id user %s", user.email)
+            return await self._maybe_promote_admin(user)
+
+        # 2) Existing account with the same (verified) email -> link it.
+        existing = await self.user_service.get_by_email(email)
+        if existing is not None:
+            existing.google_id = google_id
+            if not existing.avatar_url and avatar_url:
+                existing.avatar_url = avatar_url
+            if not existing.full_name and full_name:
+                existing.full_name = full_name
+            self.session.add(existing)
+            try:
+                await self.session.commit()
+            except IntegrityError as exc:
+                # A concurrent Google sign-in linked the same google_id first.
+                await self.session.rollback()
+                logger.warning("Race linking google_id for %s; retrying", email)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Account link conflict, please retry",
+                ) from exc
+            await self.session.refresh(existing)
+            logger.info("Linked Google identity to existing user %s", existing.email)
+            return await self._maybe_promote_admin(existing)
+
+        # 3) New Google-only user (no password).
+        new_user = user_models.User(
+            email=email,
+            hashed_password=None,
+            full_name=full_name,
+            google_id=google_id,
+            avatar_url=avatar_url,
+            is_admin=_is_admin_email(email),
+        )
+        self.session.add(new_user)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            # Race: another request created a user with this email/google_id
+            # between our lookups and this insert. Fall back to loading it.
+            await self.session.rollback()
+            logger.warning("Race creating Google user %s; reloading", email)
+            reloaded = await self.user_service.get_by_email(email)
+            if reloaded is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Account creation conflict, please retry",
+                ) from exc
+            return await self._maybe_promote_admin(reloaded)
+        await self.session.refresh(new_user)
+        logger.info("Created new Google user %s", new_user.email)
+        return new_user
+
+    async def _maybe_promote_admin(
+        self, user: user_models.User
+    ) -> user_models.User:
+        """Promote ``user`` to admin if their email is in ADMIN_EMAILS."""
         if _is_admin_email(user.email) and not user.is_admin:
             user.is_admin = True
             self.session.add(user)

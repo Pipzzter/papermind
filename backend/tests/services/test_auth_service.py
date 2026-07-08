@@ -103,6 +103,32 @@ async def test_authenticate_user_missing(mock_user_service):
     assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
 
 
+async def test_authenticate_user_null_hash_rejected(
+    mock_user_service, user_factory, monkeypatch
+):
+    """A Google-only account (hashed_password=None) can't password-login.
+
+    The guard must short-circuit to a 401 WITHOUT calling ``verify_password``
+    (which would crash on a None hash).
+    """
+    auth_service = AuthService.__new__(AuthService)
+    auth_service.user_service = mock_user_service
+    google_only = user_factory(hashed_password=None)
+    mock_user_service.get_by_email.return_value = google_only
+
+    def _boom(_raw, _hashed):
+        raise AssertionError("verify_password must not be called for a null hash")
+
+    monkeypatch.setattr("app.services.auth.verify_password", _boom)
+
+    with pytest.raises(HTTPException) as exc:
+        await AuthService.authenticate_user(
+            auth_service, "googleonly@example.com", "whatever"
+        )
+
+    assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
+
+
 async def test_generate_token(monkeypatch):
     monkeypatch.setattr(
         "app.services.auth.create_access_token", lambda user_id, expires: "token"

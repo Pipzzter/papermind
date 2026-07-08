@@ -15,7 +15,6 @@ from app.api.v1.routers import documents as documents_router
 from app.core.security import create_access_token, encrypt_secret
 from app.models.subject import Subject
 from app.models.user import User
-from httpx import ASGITransport, AsyncClient
 
 # Monotonic counter for unique emails/slugs within a run.
 _UNIQ = iter(range(1, 1_000_000))

@@ -23,6 +23,13 @@ declare module '*.jpg' {
 
 interface ImportMetaEnv {
   readonly VITE_API_URL: string
+  /**
+   * Google Identity Services OAuth 2.0 Web client id. When empty (the default),
+   * the "Sign in with Google" button is hidden and Google sign-in is disabled —
+   * the app works fully with password auth. Must match the backend's
+   * GOOGLE_CLIENT_ID. Added in the v2 pivot (Session 1).
+   */
+  readonly VITE_GOOGLE_CLIENT_ID: string
 }
 
 interface ImportMeta {

@@ -78,6 +78,17 @@ export const authApi = {
       new_password: newPassword,
     })
   },
+  // --- Session 1: Google sign-in (CONTRACTS C2) ---------------------------
+  /**
+   * Exchange a Google Identity Services ID token (the `credential` from the
+   * "Sign in with Google" button) for an app access token. Same AuthResponse
+   * shape as password login, so callers reuse the same post-login path.
+   * Rejects with an ApiError on 401 (invalid credential) or 503 (Google
+   * sign-in not configured on the backend).
+   */
+  async google(credential: string): Promise<AuthResponse> {
+    return api.post<AuthResponse>('/auth/google', { credential })
+  },
 }
 
 export const usersApi = {
@@ -92,6 +103,16 @@ export const usersApi = {
   },
   async removeGeminiKey(): Promise<void> {
     return api.delete<void>('/users/me/gemini-key')
+  },
+  // --- Session 1: Gemini-key reveal (CONTRACTS C3, DECISIONS D5) ----------
+  /**
+   * Reveal the caller's own Gemini API key in plaintext (owner-only). Used by
+   * the settings-page show/hide eye toggle, which fetches lazily on each reveal
+   * and does not hold the plaintext longer than needed. `api_key` is null when
+   * no key is set (or a rotated server key made it undecryptable).
+   */
+  async getGeminiKey(): Promise<{ api_key: string | null }> {
+    return api.get<{ api_key: string | null }>('/users/me/gemini-key')
   },
 }
 

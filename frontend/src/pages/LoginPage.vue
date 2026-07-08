@@ -57,16 +57,26 @@ async function onSubmit() {
         autocomplete="email"
         required
       />
-      <FormField
-        id="login-password"
-        v-model="password"
-        label="Password"
-        type="password"
-        icon="lock"
-        placeholder="Your password"
-        autocomplete="current-password"
-        required
-      />
+      <div>
+        <FormField
+          id="login-password"
+          v-model="password"
+          label="Password"
+          type="password"
+          icon="lock"
+          placeholder="Your password"
+          autocomplete="current-password"
+          required
+        />
+        <div class="mt-1.5 text-right">
+          <RouterLink
+            to="/forgot-password"
+            class="text-xs font-medium text-accent-soft transition-colors hover:text-accent-ink"
+          >
+            Forgot password?
+          </RouterLink>
+        </div>
+      </div>
 
       <button
         type="submit"

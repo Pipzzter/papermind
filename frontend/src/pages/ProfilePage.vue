@@ -89,6 +89,15 @@ function onSubjectCreated(subject: Subject) {
   showNewSubject.value = false
 }
 
+function onSubjectUpdated(updated: Subject) {
+  const idx = subjects.value.findIndex((s) => s.id === updated.id)
+  if (idx !== -1) subjects.value.splice(idx, 1, updated)
+}
+
+function onSubjectDeleted(subjectId: number) {
+  subjects.value = subjects.value.filter((s) => s.id !== subjectId)
+}
+
 const userInitial = computed(() => computeUserInitial(auth.user))
 </script>
 
@@ -241,7 +250,13 @@ const userInitial = computed(() => computeUserInitial(auth.user))
           </div>
 
           <div v-else class="space-y-2.5">
-            <SubjectMembers v-for="subject in ownedSubjects" :key="subject.id" :subject="subject" />
+            <SubjectMembers
+              v-for="subject in ownedSubjects"
+              :key="subject.id"
+              :subject="subject"
+              @updated="onSubjectUpdated"
+              @deleted="onSubjectDeleted"
+            />
           </div>
         </div>
       </section>

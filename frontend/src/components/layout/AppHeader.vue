@@ -10,8 +10,19 @@ const auth = useAuthStore()
 const router = useRouter()
 
 const menuOpen = ref(false)
+const retryingSession = ref(false)
 
 const userInitial = computed(() => computeUserInitial(auth.user))
+
+async function retrySession() {
+  if (retryingSession.value) return
+  retryingSession.value = true
+  try {
+    await auth.retrySession()
+  } finally {
+    retryingSession.value = false
+  }
+}
 
 const userLabel = computed(() => auth.user?.full_name || auth.user?.email || '')
 
@@ -80,8 +91,21 @@ function logout() {
           <span>Start chatting</span>
         </RouterLink>
 
-        <!-- User menu (only when authenticated) -->
-        <div v-if="auth.isAuthenticated" class="relative" @click.stop>
+        <!-- Session unreachable on bootstrap: offer a retry instead of a bogus "?" -->
+        <button
+          v-if="auth.isAuthenticated && !auth.user && auth.sessionUnreachable"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs font-medium text-warn transition-colors hover:bg-warn/20 disabled:opacity-60"
+          :disabled="retryingSession"
+          title="Couldn't reach the server — retry loading your account"
+          @click="retrySession"
+        >
+          <AppIcon :name="retryingSession ? 'spinner' : 'refresh'" class="h-3.5 w-3.5" :class="retryingSession ? 'animate-spin' : ''" />
+          <span class="hidden sm:inline">Reconnect</span>
+        </button>
+
+        <!-- User menu (only when authenticated + loaded) -->
+        <div v-else-if="auth.isAuthenticated" class="relative" @click.stop>
           <button
             type="button"
             class="grid h-9 w-9 place-items-center rounded-full border border-line bg-surface-soft text-sm font-semibold text-ink-soft transition-colors hover:border-line-strong hover:text-ink"

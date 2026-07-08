@@ -26,9 +26,13 @@
 import { ref, onMounted, computed } from 'vue'
 import { subjectsApi } from '@/api/services'
 import { ApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
+import LibrarySubjectCard from '@/components/home/LibrarySubjectCard.vue'
+
+const auth = useAuthStore()
 
 /** The user's owned + subscribed subjects (GET /subjects/). */
 const mySubjects = ref<Subject[]>([])
@@ -243,42 +247,16 @@ async function unsubscribe(subject: Subject) {
           </header>
 
           <div v-if="privateOwned.length > 0" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <article
+            <LibrarySubjectCard
               v-for="subject in privateOwned"
               :key="subject.id"
-              class="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-soft transition-colors hover:border-accent/45"
+              :subject="subject"
+              badge="private"
             >
-              <div class="flex items-start justify-between gap-3">
-                <span class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface-strong text-accent-soft">
-                  <AppIcon name="book" class="h-5 w-5" />
-                </span>
-                <span
-                  class="inline-flex items-center gap-1 rounded-full border border-line bg-surface-soft px-2.5 py-1 text-[0.7rem] font-medium text-ink-soft"
-                  title="Only visible to you"
-                >
-                  <AppIcon name="lock" class="h-3 w-3" />
-                  Private
-                </span>
-              </div>
-
-              <h3 class="mt-4 font-semibold text-ink">{{ subject.name }}</h3>
-              <p v-if="subject.description" class="mt-2 line-clamp-2 text-sm text-ink-muted">
-                {{ subject.description }}
-              </p>
-
-              <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-muted">
-                <span class="inline-flex items-center gap-1.5">
-                  <AppIcon name="document" class="h-3.5 w-3.5" />
-                  {{ subject.document_count }} document{{ subject.document_count === 1 ? '' : 's' }}
-                </span>
-                <span class="inline-flex items-center gap-1.5">
-                  <AppIcon name="users" class="h-3.5 w-3.5" />
-                  {{ subject.member_count }} member{{ subject.member_count === 1 ? '' : 's' }}
-                </span>
-              </div>
-
-              <div class="mt-5 flex items-center gap-2 border-t border-line pt-4">
+              <template #actions>
+                <!-- Publishing to the community is admin-only (backend enforces). -->
                 <button
+                  v-if="auth.isAdmin"
                   type="button"
                   class="btn-primary w-full justify-center px-3 py-2 text-sm"
                   :disabled="isPending(subject.id)"
@@ -288,8 +266,12 @@ async function unsubscribe(subject: Subject) {
                   <AppIcon v-else name="globe" class="h-4 w-4" />
                   {{ isPending(subject.id) ? 'Publishing…' : 'Make public' }}
                 </button>
-              </div>
-            </article>
+                <p v-else class="inline-flex items-center gap-1.5 text-xs text-ink-muted">
+                  <AppIcon name="lock" class="h-3.5 w-3.5" />
+                  Private to you and members you add.
+                </p>
+              </template>
+            </LibrarySubjectCard>
           </div>
 
           <!-- Empty state -->
@@ -331,42 +313,16 @@ async function unsubscribe(subject: Subject) {
           </header>
 
           <div v-if="publicOwned.length > 0" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <article
+            <LibrarySubjectCard
               v-for="subject in publicOwned"
               :key="subject.id"
-              class="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-soft transition-colors hover:border-accent/45"
+              :subject="subject"
+              badge="public"
             >
-              <div class="flex items-start justify-between gap-3">
-                <span class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface-strong text-accent-soft">
-                  <AppIcon name="book" class="h-5 w-5" />
-                </span>
-                <span
-                  class="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[0.7rem] font-medium text-accent-ink"
-                  title="Visible to everyone"
-                >
-                  <AppIcon name="globe" class="h-3 w-3" />
-                  Public
-                </span>
-              </div>
-
-              <h3 class="mt-4 font-semibold text-ink">{{ subject.name }}</h3>
-              <p v-if="subject.description" class="mt-2 line-clamp-2 text-sm text-ink-muted">
-                {{ subject.description }}
-              </p>
-
-              <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-muted">
-                <span class="inline-flex items-center gap-1.5">
-                  <AppIcon name="document" class="h-3.5 w-3.5" />
-                  {{ subject.document_count }} document{{ subject.document_count === 1 ? '' : 's' }}
-                </span>
-                <span class="inline-flex items-center gap-1.5">
-                  <AppIcon name="users" class="h-3.5 w-3.5" />
-                  {{ subject.member_count }} member{{ subject.member_count === 1 ? '' : 's' }}
-                </span>
-              </div>
-
-              <div class="mt-5 flex items-center gap-2 border-t border-line pt-4">
+              <template #actions>
+                <!-- Toggling visibility is admin-only (backend enforces). -->
                 <button
+                  v-if="auth.isAdmin"
                   type="button"
                   class="btn-ghost w-full justify-center px-3 py-2 text-sm"
                   :disabled="isPending(subject.id)"
@@ -376,8 +332,12 @@ async function unsubscribe(subject: Subject) {
                   <AppIcon v-else name="lock" class="h-4 w-4" />
                   {{ isPending(subject.id) ? 'Updating…' : 'Make private' }}
                 </button>
-              </div>
-            </article>
+                <p v-else class="inline-flex items-center gap-1.5 text-xs text-ink-muted">
+                  <AppIcon name="globe" class="h-3.5 w-3.5" />
+                  Shared with the whole community.
+                </p>
+              </template>
+            </LibrarySubjectCard>
           </div>
 
           <!-- Empty state -->
@@ -418,41 +378,13 @@ async function unsubscribe(subject: Subject) {
           </header>
 
           <div v-if="community.length > 0" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <article
+            <LibrarySubjectCard
               v-for="subject in community"
               :key="subject.id"
-              class="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-soft transition-colors hover:border-accent/45"
+              :subject="subject"
+              badge="public"
             >
-              <div class="flex items-start justify-between gap-3">
-                <span class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface-strong text-accent-soft">
-                  <AppIcon name="book" class="h-5 w-5" />
-                </span>
-                <span
-                  class="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[0.7rem] font-medium text-accent-ink"
-                  title="Visible to everyone"
-                >
-                  <AppIcon name="globe" class="h-3 w-3" />
-                  Public
-                </span>
-              </div>
-
-              <h3 class="mt-4 font-semibold text-ink">{{ subject.name }}</h3>
-              <p v-if="subject.description" class="mt-2 line-clamp-2 text-sm text-ink-muted">
-                {{ subject.description }}
-              </p>
-
-              <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-muted">
-                <span class="inline-flex items-center gap-1.5">
-                  <AppIcon name="document" class="h-3.5 w-3.5" />
-                  {{ subject.document_count }} document{{ subject.document_count === 1 ? '' : 's' }}
-                </span>
-                <span class="inline-flex items-center gap-1.5">
-                  <AppIcon name="users" class="h-3.5 w-3.5" />
-                  {{ subject.member_count }} member{{ subject.member_count === 1 ? '' : 's' }}
-                </span>
-              </div>
-
-              <div class="mt-5 flex items-center gap-2 border-t border-line pt-4">
+              <template #actions>
                 <!-- Added: badge + Remove -->
                 <template v-if="subject.is_subscribed">
                   <span
@@ -485,8 +417,8 @@ async function unsubscribe(subject: Subject) {
                   <AppIcon v-else name="plus" class="h-4 w-4" />
                   {{ isPending(subject.id) ? 'Adding…' : 'Add to my knowledge' }}
                 </button>
-              </div>
-            </article>
+              </template>
+            </LibrarySubjectCard>
           </div>
 
           <!-- Empty state -->

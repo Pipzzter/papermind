@@ -18,6 +18,25 @@
 import MarkdownIt from 'markdown-it'
 import type { SourceReference } from '@/types'
 
+/**
+ * Minimal structural shapes for the two markdown-it callbacks we implement.
+ *
+ * `@types/markdown-it` exposes these as namespace types (`MarkdownIt.StateInline`,
+ * `MarkdownIt.Token`), but under this project's `verbatimModuleSyntax` a default
+ * value import can't be used as a type namespace, so we type only the fields we
+ * touch. The rules are registered via casts (the runtime objects are the real
+ * markdown-it state/token instances).
+ */
+interface InlineState {
+  pos: number
+  posMax: number
+  src: string
+  push(type: string, tag: string, nesting: number): CitationToken
+}
+interface CitationToken {
+  meta: unknown
+}
+
 // markdown-it's `escapeHtml` util does attribute-safe escaping (&<>"). Reused
 // for every interpolated citation attribute value.
 const esc = new MarkdownIt().utils.escapeHtml
@@ -31,7 +50,7 @@ const esc = new MarkdownIt().utils.escapeHtml
 let activeSources: SourceReference[] = []
 
 /** Inline rule: parse a `[<digits>]` citation marker into a `citation` token. */
-function citationRule(state: MarkdownIt.StateInline, silent: boolean): boolean {
+function citationRule(state: InlineState, silent: boolean): boolean {
   const start = state.pos
   const src = state.src
   if (src.charCodeAt(start) !== 0x5b /* [ */) return false
@@ -63,8 +82,10 @@ function citationRule(state: MarkdownIt.StateInline, silent: boolean): boolean {
   return true
 }
 
-function citationRenderer(tokens: MarkdownIt.Token[], idx: number): string {
-  const { index, num } = tokens[idx].meta as { index: number; num: string }
+function citationRenderer(tokens: CitationToken[], idx: number): string {
+  const meta = tokens[idx]?.meta as { index: number; num: string } | undefined
+  if (!meta) return ''
+  const { index, num } = meta
   const src = activeSources[index]
   const title = src ? `${src.filename}, p.${src.page_number + 1}` : ''
   // Every interpolated value is attribute-escaped. `data-source-idx` is a number.
@@ -75,8 +96,10 @@ function citationRenderer(tokens: MarkdownIt.Token[], idx: number): string {
 }
 
 const md = new MarkdownIt({ breaks: false, linkify: false })
-md.inline.ruler.push('citation', citationRule)
-md.renderer.rules.citation = citationRenderer
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+md.inline.ruler.push('citation', citationRule as any)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+md.renderer.rules.citation = citationRenderer as any
 
 /**
  * Render assistant markdown to safe HTML, turning `[N]` markers into clickable

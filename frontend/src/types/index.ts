@@ -71,6 +71,14 @@ export interface UpdateSubjectRequest {
  */
 export type DocumentStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
+// --- Session 3: multi-format documents (DECISIONS D7 / CONTRACTS C5, C8) ---
+/**
+ * Source format of an uploaded document. Drives the ingestion strategy
+ * (backend) and which family the viewer renders (frontend):
+ * pdf → paged image viewer; image → <img>; markdown → rendered; text → <pre>.
+ */
+export type FileType = 'pdf' | 'markdown' | 'text' | 'image'
+
 export interface DocumentInfo {
   id: number
   subject_id: number
@@ -81,6 +89,8 @@ export interface DocumentInfo {
   owner_id: number
   /** Parent folder id, or null when the document sits at the subject root. */
   folder_id: number | null
+  /** Source format (Session 3); defaults server-side to 'pdf' for legacy rows. */
+  file_type: FileType
   // --- Ingestion status (Session 3 background pipeline; see INGESTION-API.md) ---
   /** Current ingestion state. */
   status: DocumentStatus

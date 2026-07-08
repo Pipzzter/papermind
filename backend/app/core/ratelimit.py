@@ -31,6 +31,9 @@ DEFAULT_LIMITS: list[str] = ["200/minute"]
 # Strict limits for the abuse-prone auth endpoints (per client IP).
 LOGIN_RATE_LIMIT = "10/minute"
 REGISTER_RATE_LIMIT = "5/minute"
+# Password-reset request/confirm endpoints (per client IP). Kept in line with
+# registration to curb token-guessing and reset-email spamming.
+PASSWORD_RESET_RATE_LIMIT = "5/minute"
 
 # Shared limiter, keyed by remote address. Import this to decorate endpoints.
 limiter = Limiter(key_func=get_remote_address, default_limits=DEFAULT_LIMITS)

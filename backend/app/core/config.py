@@ -117,6 +117,16 @@ class Settings:
     smtp_password: str | None = field(
         default_factory=lambda: _env_optional("SMTP_PASSWORD")
     )
+    # Password-reset token lifetime (minutes) and the frontend base URL used to
+    # build the reset link (``{frontend_base_url}/reset-password?token=...``).
+    password_reset_token_ttl_minutes: int = field(
+        default_factory=lambda: _env_optional_int("PASSWORD_RESET_TOKEN_TTL_MINUTES")
+        or 60
+    )
+    frontend_base_url: str = field(
+        default_factory=lambda: _env_optional("FRONTEND_BASE_URL")
+        or "http://localhost:5173"
+    )
     log_level: str = field(default_factory=lambda: _env_optional("LOG_LEVEL") or "INFO")
 
     # AI/LLM Settings

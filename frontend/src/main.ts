@@ -6,12 +6,22 @@ import router from './router'
 import './assets/main.css'
 import { setUnauthorizedHandler } from './api/client'
 import { useAuthStore } from './stores/auth'
+import { useToast } from './composables/useToast'
 
 const app = createApp(App)
 
 const pinia = createPinia()
 app.use(pinia)
 app.use(router)
+
+// Global error boundary for errors NOT contained by a component boundary (async
+// callbacks, event handlers). Component render/lifecycle errors are caught by
+// App.vue's onErrorCaptured, which shows a full fallback. Here we just log and
+// surface a toast so stray failures aren't silent.
+app.config.errorHandler = (err, _instance, info) => {
+  console.error('Unhandled app error:', err, info)
+  useToast().error('Something went wrong. Please try again.')
+}
 
 // Auth store must exist before we register handlers / bootstrap.
 const auth = useAuthStore(pinia)
@@ -33,7 +43,15 @@ setUnauthorizedHandler(() => {
 })
 
 // Restore the session (validate persisted token) before mounting so the first
-// route resolution sees the correct auth state.
-auth.bootstrap().finally(() => {
+// route resolution sees the correct auth state — but never let a hung/unreachable
+// backend block the mount forever. Race bootstrap() against a short timeout and
+// mount regardless: bootstrap() swallows its own errors (flagging
+// `sessionUnreachable`), and the app tolerates an as-yet-unloaded user, so a
+// late-resolving bootstrap still updates the UI reactively after mount.
+const BOOTSTRAP_TIMEOUT_MS = 8000
+const bootstrapTimeout = new Promise<void>((resolve) => {
+  setTimeout(resolve, BOOTSTRAP_TIMEOUT_MS)
+})
+Promise.race([auth.bootstrap(), bootstrapTimeout]).finally(() => {
   app.mount('#app')
 })

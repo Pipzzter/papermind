@@ -70,6 +70,43 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler): void {
   unauthorizedHandler = handler
 }
 
+/** Default per-request timeout (ms). A hung backend shouldn't block the UI. */
+const DEFAULT_TIMEOUT_MS = 30_000
+/** Binary downloads (PDFs, page images) can be larger, so allow more time. */
+const DOWNLOAD_TIMEOUT_MS = 60_000
+
+/**
+ * `fetch` wrapped with an AbortController timeout. Pass `timeoutMs = null` to
+ * disable it (file uploads, which manage their own lifetime and can be slow).
+ * A timeout throws an {@link ApiError} with a friendly message and status 0, so
+ * it never trips the 401 handler. Genuine network errors propagate unchanged.
+ *
+ * NOTE: `streamSSE` deliberately does NOT use this — it drives `fetch` directly
+ * with the caller's own AbortSignal for cancellable, long-lived streams.
+ */
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs: number | null,
+): Promise<Response> {
+  if (timeoutMs === null) return fetch(input, init)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new ApiError(
+        'The request timed out — the server took too long to respond. Please try again.',
+        0,
+      )
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 class ApiClient {
   private baseUrl: string
 
@@ -121,11 +158,15 @@ class ApiClient {
       ...options?.headers,
     })
 
-    const response = await fetch(url, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      DEFAULT_TIMEOUT_MS,
+    )
 
     if (!response.ok) {
       await this.throwError(response, 'Request failed')
@@ -170,13 +211,17 @@ class ApiClient {
       params.append(key, value)
     }
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: this.authHeaders({
-        'Content-Type': 'application/x-www-form-urlencoded',
-      }),
-      body: params.toString(),
-    })
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: this.authHeaders({
+          'Content-Type': 'application/x-www-form-urlencoded',
+        }),
+        body: params.toString(),
+      },
+      DEFAULT_TIMEOUT_MS,
+    )
 
     if (!response.ok) {
       await this.throwError(response, 'Request failed')
@@ -191,11 +236,17 @@ class ApiClient {
   async postForm<T>(path: string, formData: FormData): Promise<T> {
     const url = `${this.baseUrl}${path}`
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: this.authHeaders(),
-      body: formData,
-    })
+    // Uploads opt out of the timeout: a large file on a slow link can legitimately
+    // take a while, and the server enforces its own size/time limits.
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: this.authHeaders(),
+        body: formData,
+      },
+      null,
+    )
 
     if (!response.ok) {
       await this.throwError(response, 'Upload failed')
@@ -211,10 +262,14 @@ class ApiClient {
    */
   async getObjectUrl(path: string): Promise<string> {
     const url = `${this.baseUrl}${path}`
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: this.authHeaders(),
-    })
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: this.authHeaders(),
+      },
+      DOWNLOAD_TIMEOUT_MS,
+    )
     if (!response.ok) {
       await this.throwError(response, 'Failed to load file')
     }

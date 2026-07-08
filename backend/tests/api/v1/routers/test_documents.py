@@ -274,7 +274,7 @@ async def test_upload_is_global_forbidden_for_non_admin(
         headers=headers,
     )
 
-    # Inline MERGE-NOTE rule: only admins may set is_global.
+    # Only admins may set is_global (access.ensure_can_set_global).
     assert resp.status_code == 403
     assert fake_queue.enqueued == []
 

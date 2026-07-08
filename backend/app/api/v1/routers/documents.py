@@ -22,6 +22,7 @@ from app.schemas.document import (
     IngestionStatusResponse,
 )
 from app.services.access import (
+    ensure_can_set_global,
     require_document_access,
     require_document_owner,
     require_subject_access,
@@ -171,15 +172,9 @@ async def upload_document(
     await require_subject_access(session, subject_id=subject_id, user=user)
     user_api_key = require_user_gemini_key(user)
 
-    # MERGE-NOTE: replace with access.ensure_can_set_global(user, is_global) once
-    # Session 1 merges. Enforce the same rule inline here: only admins may set
-    # a document global. `is_admin` may not exist on the User model yet on this
-    # branch, so we read it defensively.
-    if is_global and not bool(getattr(user, "is_admin", False)):
-        raise HTTPException(
-            status_code=403,
-            detail="Only administrators can mark a document as global",
-        )
+    # Only admins may publish a document globally (Session 1's unified helper).
+    # A non-admin setting is_global=True gets 403; falsy is_global is always OK.
+    ensure_can_set_global(user, is_global)
 
     if folder_id is not None:
         await _require_folder_in_subject(

@@ -20,11 +20,12 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
+from app.core.ratelimit import STUDY_GENERATION_RATE_LIMIT, limiter
 from app.db.session import get_session
 from app.models.document import Document
 from app.models.study import (
@@ -130,7 +131,9 @@ async def _validate_scope(
 # A. STUDY GUIDES
 # =========================================================================== #
 @router.post("/guides", response_model=StudyGuideDetail, status_code=201)
+@limiter.limit(STUDY_GENERATION_RATE_LIMIT)
 async def create_guide(
+    request: Request,
     body: StudyGuideCreate,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
@@ -139,6 +142,7 @@ async def create_guide(
 
     Requires subject access + a Gemini key (403 without one). Returns the guide
     immediately as ``pending``; poll ``GET /study/guides/{id}`` for status.
+    ``request`` is required by slowapi to key the per-IP generation limit.
     """
     await _validate_scope(session, body, user)
     api_key = require_user_gemini_key(user)
@@ -211,7 +215,9 @@ async def delete_guide(
 # B. QUIZZES
 # =========================================================================== #
 @router.post("/quizzes", response_model=QuizSummary, status_code=201)
+@limiter.limit(STUDY_GENERATION_RATE_LIMIT)
 async def create_quiz(
+    request: Request,
     body: QuizCreate,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
@@ -220,6 +226,7 @@ async def create_quiz(
 
     Requires subject access + a Gemini key. Returns the quiz as ``pending``;
     poll ``GET /study/quizzes/{id}`` for status/questions.
+    ``request`` is required by slowapi to key the per-IP generation limit.
     """
     await _validate_scope(session, body, user)
     api_key = require_user_gemini_key(user)
@@ -429,12 +436,17 @@ async def delete_quiz(
 # C. FLASHCARD DECKS
 # =========================================================================== #
 @router.post("/decks", response_model=DeckSummary, status_code=201)
+@limiter.limit(STUDY_GENERATION_RATE_LIMIT)
 async def create_deck(
+    request: Request,
     body: DeckCreate,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Create a flashcard deck and kick off background generation."""
+    """Create a flashcard deck and kick off background generation.
+
+    ``request`` is required by slowapi to key the per-IP generation limit.
+    """
     await _validate_scope(session, body, user)
     api_key = require_user_gemini_key(user)
 

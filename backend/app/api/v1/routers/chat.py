@@ -28,12 +28,13 @@ import json
 import logging
 from typing import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
 from app.api.deps import CurrentUser
+from app.core.ratelimit import CHAT_RATE_LIMIT, limiter
 from app.db.session import get_session
 from app.models.conversation import Conversation
 from app.models.message import Message
@@ -114,8 +115,10 @@ async def _primed_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
 
 
 @router.post("/")
+@limiter.limit(CHAT_RATE_LIMIT)
 async def chat(
-    request: ChatRequest,
+    request: Request,
+    body: ChatRequest,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
@@ -126,25 +129,30 @@ async def chat(
     subject-scoped by default; if ``folder_id`` is provided, it must belong to
     the subject (else 400) and retrieval is restricted to that folder and all
     its subfolders. See the module docstring for the SSE event protocol.
+
+    ``request`` is required by slowapi to key the per-IP chat limit; the message
+    payload is ``body``.
     """
-    await require_subject_access(session, subject_id=request.subject_id, user=user)
-    if request.folder_id is not None:
+    await require_subject_access(session, subject_id=body.subject_id, user=user)
+    if body.folder_id is not None:
         await require_folder_in_subject(
-            session, folder_id=request.folder_id, subject_id=request.subject_id
+            session, folder_id=body.folder_id, subject_id=body.subject_id
         )
     user_api_key = require_user_gemini_key(user)
 
     agent = RagChatAgent(api_key=user_api_key)
-    events = agent.chat_stream(session, request, user_id=user.id)
-    body = await _primed_stream(events)
+    events = agent.chat_stream(session, body, user_id=user.id)
+    stream = await _primed_stream(events)
     return StreamingResponse(
-        body, media_type="text/event-stream", headers=_SSE_HEADERS
+        stream, media_type="text/event-stream", headers=_SSE_HEADERS
     )
 
 
 @router.post("/page")
+@limiter.limit(CHAT_RATE_LIMIT)
 async def chat_about_page(
-    request: PageChatRequest,
+    request: Request,
+    body: PageChatRequest,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
@@ -155,17 +163,20 @@ async def chat_about_page(
     image + neighboring page chunks to Gemini. The document is loaded and
     access-checked once here and passed to the agent. ``page_number`` must be a
     valid 0-based index for the document (else 422).
+
+    ``request`` is required by slowapi to key the per-IP chat limit; the message
+    payload is ``body``.
     """
-    document = await require_document_access(session, request.document_id, user)
+    document = await require_document_access(session, body.document_id, user)
     user_api_key = require_user_gemini_key(user)
 
     agent = PageChatAgent(api_key=user_api_key)
     events = agent.chat_about_page_stream(
-        session, request, user_id=user.id, document=document
+        session, body, user_id=user.id, document=document
     )
-    body = await _primed_stream(events)
+    stream = await _primed_stream(events)
     return StreamingResponse(
-        body, media_type="text/event-stream", headers=_SSE_HEADERS
+        stream, media_type="text/event-stream", headers=_SSE_HEADERS
     )
 
 

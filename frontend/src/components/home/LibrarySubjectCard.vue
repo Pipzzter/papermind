@@ -1,16 +1,21 @@
 <script setup lang="ts">
 /**
- * Subject card for the Knowledge Library sections. Replaces three near-identical
- * ~70-line <article> blocks that previously lived inline in LibraryPage.
+ * Space card for the Knowledge Library. ONE card used by all three groupings
+ * (private / public / community) — the section-specific buttons come in via the
+ * `#actions` slot.
  *
- * Shows the subject's icon, a visibility badge (private/public), name,
- * description and its document/member counts. The action area (Make public /
- * Make private / Add / Remove) differs per section, so it's a `#actions` slot.
+ * The whole card is a link that opens the space in chat (`/chat/:slug`) using a
+ * "stretched link" overlay: an absolutely-positioned <RouterLink> (z-1) covers
+ * the card, while the action buttons sit in a layer above it (z-2) so they stay
+ * independently clickable and don't trigger navigation.
+ *
+ * Terminology: user-facing this is a "Space" (DECISIONS D1); the prop type stays
+ * `Subject`.
  */
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     subject: Subject
     /** Visibility badge to show: 'private' or 'public'. */
@@ -18,22 +23,33 @@ withDefaults(
   }>(),
   { badge: 'public' },
 )
+
+// Route that opens this space's chat (pre-selects it via :subjectSlug).
+const openTo = { name: 'chat-subject', params: { subjectSlug: props.subject.slug } }
 </script>
 
 <template>
   <article
     class="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-soft transition-colors hover:border-accent/45"
   >
+    <!-- Stretched link: makes the whole card open the space. Sits above the
+         static content but below the action layer (z-2). -->
+    <RouterLink
+      :to="openTo"
+      class="absolute inset-0 z-[1] rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+      :aria-label="`Open ${subject.name}`"
+    />
+
     <div class="flex items-start justify-between gap-3">
       <span
-        class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface-strong text-accent-soft"
+        class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface-strong text-accent-soft transition-colors group-hover:border-accent/40"
       >
         <AppIcon name="book" class="h-5 w-5" />
       </span>
       <span
         v-if="badge === 'private'"
         class="inline-flex items-center gap-1 rounded-full border border-line bg-surface-soft px-2.5 py-1 text-[0.7rem] font-medium text-ink-soft"
-        title="Only visible to you"
+        title="Only visible to you and members you add"
       >
         <AppIcon name="lock" class="h-3 w-3" />
         Private
@@ -41,14 +57,23 @@ withDefaults(
       <span
         v-else
         class="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[0.7rem] font-medium text-accent-ink"
-        title="Visible to everyone"
+        title="Discoverable by the community"
       >
         <AppIcon name="globe" class="h-3 w-3" />
         Public
       </span>
     </div>
 
-    <h3 class="mt-4 font-semibold text-ink">{{ subject.name }}</h3>
+    <!-- Title + "open" affordance (arrow slides in on hover). -->
+    <div class="mt-4 flex items-center gap-1.5">
+      <h3 class="min-w-0 truncate font-semibold text-ink transition-colors group-hover:text-accent-ink">
+        {{ subject.name }}
+      </h3>
+      <AppIcon
+        name="arrow-right"
+        class="h-4 w-4 shrink-0 -translate-x-1 text-accent-soft opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100"
+      />
+    </div>
     <p v-if="subject.description" class="mt-2 line-clamp-2 text-sm text-ink-muted">
       {{ subject.description }}
     </p>
@@ -64,8 +89,12 @@ withDefaults(
       </span>
     </div>
 
-    <!-- Section-specific action(s) -->
-    <div class="mt-5 flex items-center gap-2 border-t border-line pt-4">
+    <!-- Section-specific action(s). Layered above the stretched link (z-2) and
+         stops click propagation so pressing a button never opens the space. -->
+    <div
+      class="relative z-[2] mt-5 flex items-center gap-2 border-t border-line pt-4"
+      @click.stop
+    >
       <slot name="actions" />
     </div>
   </article>

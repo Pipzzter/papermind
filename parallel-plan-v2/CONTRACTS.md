@@ -65,10 +65,17 @@ it. Frontend `User` type (`frontend/src/types/index.ts`) gains `avatar_url: stri
   no longer requires admin — any user may set global on content they own (owner-check stays in the
   callers, which already run `require_subject_owner`/upload access). Update/relax the related test
   in `backend/tests/services/test_access.py` and any subject/document tests asserting the 403.
-- **Session 2** (validation caps, additive to schemas): `SubjectBase.name` →
-  `constr/Field(min_length=1, max_length=200, strip_whitespace=True)`; `SubjectBase.slug` →
-  `max_length=200` + a format validator (`^[a-z0-9-]+$`); `description` → `max_length=2000`. Applies
-  through `SubjectCreate`/`SubjectUpdate`. Keeps DB `String(255)` safe.
+- **Session 2** (validation caps, additive to schemas): `name` →
+  `min_length=1, max_length=200, strip_whitespace=True`; `slug` → `max_length=200` + format
+  validator (`^[a-z0-9-]+$`); `description` → `max_length=2000`. Keeps DB `String(255)` safe.
+  **DEVIATION (Session 2):** these caps are applied on the INPUT schemas
+  (`SubjectCreate`/`SubjectUpdate`) via `Annotated[str, StringConstraints(...)]`, **not** on
+  `SubjectBase`. Reason: `SubjectResponse` also inherits `SubjectBase`; a `max_length=200` there
+  would make the response model REJECT any pre-existing row longer than 200 (DB allows 255) and
+  500 the list endpoints. Constraining only the request bodies gives the same protection (those
+  are the only place these fields are written) while keeping reads permissive. `slug` is capped on
+  `SubjectCreate` only (`SubjectUpdate` has no `slug` — slugs are immutable). Wire shape of
+  `SubjectResponse` is unchanged.
 - **Session 2** (N+1 fix): `list_public_subjects` (`backend/app/api/v1/routers/subjects.py:161`)
   computes `member_count` per-subject via `await _member_count(...)`; replace with the single
   grouped-subquery approach already used by `list_subjects` (`subjects.py:94-103`).

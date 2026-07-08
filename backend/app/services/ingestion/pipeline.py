@@ -86,6 +86,7 @@ class IngestionPipeline:
         chunker: Optional[VisionChunker] = None,
         embedder=None,
     ):
+        self.api_key = api_key
         self.renderer = renderer or PdfRenderer()
         self.chunker = chunker or VisionChunker(api_key=api_key)
         self.embedder = embedder or get_embedder()
@@ -185,7 +186,9 @@ class IngestionPipeline:
             ]
             # Embedding (sync CPU) offloaded to a thread; batch, not one-by-one.
             embeddings = (
-                await asyncio.to_thread(self.embedder.embed_batch, chunk_texts)
+                await asyncio.to_thread(
+                    self.embedder.embed_batch, chunk_texts, self.api_key
+                )
                 if chunk_texts
                 else []
             )

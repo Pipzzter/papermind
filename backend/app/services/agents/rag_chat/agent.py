@@ -68,6 +68,7 @@ class RagChatAgent:
     def __init__(self, api_key: Optional[str] = None):
         self.retriever = HybridRetriever()
         self.llm = GeminiClient(api_key=api_key)
+        self.api_key = api_key
 
     async def chat(
         self,
@@ -193,6 +194,7 @@ class RagChatAgent:
             request.subject_id,
             top_k=5,
             document_ids=document_ids,
+            api_key=self.api_key,
         )
 
         # 4. Hydrate the retrieved chunks with real chunk + document data.

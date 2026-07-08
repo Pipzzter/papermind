@@ -62,6 +62,7 @@ class HybridRetriever:
         top_k: int = 5,
         candidate_pool: int = 20,
         document_ids: Optional[list[int]] = None,
+        api_key: Optional[str] = None,
     ) -> list[RetrievalResult]:
         """
         Hybrid search for relevant chunks.
@@ -85,10 +86,11 @@ class HybridRetriever:
         if document_ids is not None and len(document_ids) == 0:
             return []
 
-        # 1. Embed the query locally. sentence-transformers runs a heavy,
-        # synchronous CPU (or GPU) forward pass; offload it to a thread so it
-        # doesn't block the event loop and starve concurrent requests.
-        query_embedding = await asyncio.to_thread(self.embedder.embed_text, query)
+        # 1. Embed the query via the Gemini API (RETRIEVAL_QUERY task type). The
+        # blocking HTTP call is offloaded to a thread so it doesn't stall the loop.
+        query_embedding = await asyncio.to_thread(
+            self.embedder.embed_text, query, api_key
+        )
 
         # 2. Vector similarity search
         vector_results = await self._vector_search(

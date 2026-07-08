@@ -45,7 +45,7 @@ class _StubEmbedder:
     def __init__(self) -> None:
         self.batch_calls: list[int] = []
 
-    def embed_batch(self, texts, batch_size: int = 16):
+    def embed_batch(self, texts, api_key=None):
         self.batch_calls.append(len(texts))
         return [[0.0] * 1024 for _ in texts]
 

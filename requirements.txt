@@ -27,4 +27,3 @@ tenacity==9.1.4
 google-genai==2.10.0
 pgvector==0.4.2
 PyMuPDF==1.28.0
-sentence-transformers==5.6.0

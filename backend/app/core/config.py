@@ -139,9 +139,12 @@ class Settings:
         default_factory=lambda: _env_optional("GEMINI_MODEL") or "gemini-3.5-flash"
     )
 
-    # Embedding model settings (local sentence-transformers)
+    # Embedding model (Gemini API). gemini-embedding-001 is truncated via
+    # Matryoshka output_dimensionality to embedding_dimension (1024) so vectors
+    # fit the existing Vector(1024) chunk column. Uses each user's Gemini key.
     embedding_model: str = field(
-        default_factory=lambda: _env_optional("EMBEDDING_MODEL") or "BAAI/bge-m3"
+        default_factory=lambda: _env_optional("EMBEDDING_MODEL")
+        or "gemini-embedding-001"
     )
     embedding_dimension: int = field(
         default_factory=lambda: int(_env_optional("EMBEDDING_DIMENSION") or "1024")

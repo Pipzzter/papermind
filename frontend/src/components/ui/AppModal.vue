@@ -66,9 +66,14 @@ function focusable(): HTMLElement[] {
     'select:not([disabled])',
     '[tabindex]:not([tabindex="-1"])',
   ].join(',')
-  return Array.from(dialogRef.value.querySelectorAll<HTMLElement>(selector)).filter(
-    (el) => el.offsetParent !== null || el === document.activeElement,
-  )
+  return Array.from(dialogRef.value.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+    if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false
+    // Skip elements hidden via display:none (guard for jsdom where
+    // getComputedStyle may be undefined — treat as visible there).
+    const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) return false
+    return true
+  })
 }
 
 function onKeydown(e: KeyboardEvent) {

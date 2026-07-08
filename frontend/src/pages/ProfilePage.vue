@@ -169,7 +169,9 @@ const userInitial = computed(() => computeUserInitial(auth.user))
               name="key"
               class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
             />
+            <label for="gemini-key-input" class="sr-only">Gemini API key</label>
             <input
+              id="gemini-key-input"
               v-model="geminiKey"
               type="password"
               autocomplete="off"

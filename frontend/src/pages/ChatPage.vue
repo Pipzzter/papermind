@@ -136,12 +136,46 @@ watch(
 )
 
 // ============================================================
-// Resizable panel
+// Resizable panel — width (percentage for the right panel) persists to
+// localStorage so it survives refreshes; supports mouse AND touch dragging.
 // ============================================================
-const panelWidth = ref(40) // percentage for right panel
+const PANEL_WIDTH_KEY = 'papermind_chat_panel_width'
+const MIN_PANEL = 20
+const MAX_PANEL = 60
+
+function readPanelWidth(): number {
+  try {
+    const raw = localStorage.getItem(PANEL_WIDTH_KEY)
+    const n = raw !== null ? Number(raw) : NaN
+    if (Number.isFinite(n)) return Math.max(MIN_PANEL, Math.min(MAX_PANEL, n))
+  } catch {
+    /* ignore storage failures */
+  }
+  return 40
+}
+
+const panelWidth = ref(readPanelWidth())
 const isDragging = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
 
+/** Convert a client X coordinate to a clamped right-panel percentage. */
+function widthFromClientX(clientX: number): number {
+  if (!containerRef.value) return panelWidth.value
+  const rect = containerRef.value.getBoundingClientRect()
+  const x = clientX - rect.left
+  const pct = ((rect.width - x) / rect.width) * 100
+  return Math.max(MIN_PANEL, Math.min(MAX_PANEL, pct))
+}
+
+function persistPanelWidth() {
+  try {
+    localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(panelWidth.value)))
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+// --- Mouse dragging ---
 function startDrag(e: MouseEvent) {
   isDragging.value = true
   e.preventDefault()
@@ -149,16 +183,50 @@ function startDrag(e: MouseEvent) {
   document.addEventListener('mouseup', stopDrag)
 }
 function onDrag(e: MouseEvent) {
-  if (!isDragging.value || !containerRef.value) return
-  const rect = containerRef.value.getBoundingClientRect()
-  const x = e.clientX - rect.left
-  const pct = ((rect.width - x) / rect.width) * 100
-  panelWidth.value = Math.max(20, Math.min(60, pct))
+  if (!isDragging.value) return
+  panelWidth.value = widthFromClientX(e.clientX)
 }
 function stopDrag() {
   isDragging.value = false
   document.removeEventListener('mousemove', onDrag)
   document.removeEventListener('mouseup', stopDrag)
+  persistPanelWidth()
+}
+
+// --- Touch dragging (cheap parity with mouse) ---
+function startTouchDrag() {
+  isDragging.value = true
+  document.addEventListener('touchmove', onTouchDrag, { passive: false })
+  document.addEventListener('touchend', stopTouchDrag)
+  document.addEventListener('touchcancel', stopTouchDrag)
+}
+function onTouchDrag(e: TouchEvent) {
+  if (!isDragging.value) return
+  const touch = e.touches[0]
+  if (!touch) return
+  e.preventDefault() // stop the page scrolling while dragging the divider
+  panelWidth.value = widthFromClientX(touch.clientX)
+}
+function stopTouchDrag() {
+  isDragging.value = false
+  document.removeEventListener('touchmove', onTouchDrag)
+  document.removeEventListener('touchend', stopTouchDrag)
+  document.removeEventListener('touchcancel', stopTouchDrag)
+  persistPanelWidth()
+}
+
+// Keyboard resize on the separator (accessibility): arrows nudge the width.
+function onDividerKey(e: KeyboardEvent) {
+  const step = e.shiftKey ? 10 : 4
+  if (e.key === 'ArrowLeft') {
+    panelWidth.value = Math.min(MAX_PANEL, panelWidth.value + step)
+  } else if (e.key === 'ArrowRight') {
+    panelWidth.value = Math.max(MIN_PANEL, panelWidth.value - step)
+  } else {
+    return
+  }
+  e.preventDefault()
+  persistPanelWidth()
 }
 
 const chatWidth = computed(() => `${100 - panelWidth.value}%`)
@@ -399,20 +467,27 @@ function onHistoryOpen() {
         />
       </div>
 
-      <!-- ---------------- Resizable divider ---------------- -->
+      <!-- ---------------- Resizable divider (mouse + touch + keyboard) ---------------- -->
       <div
-        class="group relative w-px shrink-0 cursor-col-resize bg-line"
+        class="group relative w-px shrink-0 cursor-col-resize touch-none bg-line focus-visible:outline-none"
         role="separator"
         aria-orientation="vertical"
+        aria-label="Resize chat and materials panels"
+        :aria-valuenow="Math.round(100 - panelWidth)"
+        aria-valuemin="40"
+        aria-valuemax="80"
+        tabindex="0"
         @mousedown="startDrag"
+        @touchstart="startTouchDrag"
+        @keydown="onDividerKey"
       >
         <span
           class="absolute inset-y-0 -left-1.5 -right-1.5 transition-colors"
-          :class="isDragging ? '' : 'group-hover:bg-accent/20'"
+          :class="isDragging ? '' : 'group-hover:bg-accent/20 group-focus-visible:bg-accent/20'"
         />
         <span
           class="absolute inset-y-0 left-0 w-px transition-colors"
-          :class="isDragging ? 'bg-accent' : 'group-hover:bg-accent/60'"
+          :class="isDragging ? 'bg-accent' : 'group-hover:bg-accent/60 group-focus-visible:bg-accent/60'"
         />
       </div>
 

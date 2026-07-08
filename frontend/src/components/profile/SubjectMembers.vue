@@ -188,6 +188,7 @@ async function removeMember(member: UserSummary) {
           <input
             v-model="newEmail"
             type="email"
+            :aria-label="`Add a member to ${subject.name} by email`"
             placeholder="Add member by email…"
             :disabled="adding"
             class="w-full rounded-xl border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:opacity-50"

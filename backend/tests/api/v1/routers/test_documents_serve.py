@@ -112,3 +112,88 @@ async def test_member_can_serve_pdf(
         headers={"Authorization": f"Bearer {member_token}"},
     )
     assert resp.status_code == status.HTTP_200_OK
+
+
+# --- Multi-format serving (Session 3; DECISIONS D7 / CONTRACTS C5) ----------
+
+
+async def _make_doc_with_file(
+    session, owner_id: int, tmp_path, *, file_type: str, ext: str, content: bytes
+):
+    subject = Subject(
+        name="S", slug=f"serve-{file_type}", owner_id=owner_id, is_global=False
+    )
+    session.add(subject)
+    await session.commit()
+    await session.refresh(subject)
+
+    path = tmp_path / f"doc{ext}"
+    path.write_bytes(content)
+
+    doc = Document(
+        subject_id=subject.id,
+        filename=f"doc{ext}",
+        file_path=str(path),
+        file_type=file_type,
+        total_pages=1,
+        owner_id=owner_id,
+        is_global=False,
+    )
+    session.add(doc)
+    await session.commit()
+    await session.refresh(doc)
+    return doc
+
+
+async def test_serve_markdown_media_type(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    token = await _register_and_token(async_client, "md@serve.com")
+    owner_id = await _user_id(db_session, "md@serve.com")
+    doc = await _make_doc_with_file(
+        db_session, owner_id, tmp_path,
+        file_type="markdown", ext=".md", content=b"# Title\n\nbody",
+    )
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/file",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    assert resp.headers["content-type"].startswith("text/markdown")
+    assert resp.content == b"# Title\n\nbody"
+
+
+async def test_serve_image_media_type(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    token = await _register_and_token(async_client, "img@serve.com")
+    owner_id = await _user_id(db_session, "img@serve.com")
+    doc = await _make_doc_with_file(
+        db_session, owner_id, tmp_path,
+        file_type="image", ext=".webp",
+        content=b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 16,
+    )
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/file",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    assert resp.headers["content-type"] == "image/webp"
+
+
+async def test_page_image_400_for_non_pdf(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    token = await _register_and_token(async_client, "txt@serve.com")
+    owner_id = await _user_id(db_session, "txt@serve.com")
+    doc = await _make_doc_with_file(
+        db_session, owner_id, tmp_path,
+        file_type="text", ext=".txt", content=b"plain text",
+    )
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/pages/0/image",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    # Page images are PDF-only.
+    assert resp.status_code == status.HTTP_400_BAD_REQUEST
+    assert "PDF" in resp.json()["detail"]

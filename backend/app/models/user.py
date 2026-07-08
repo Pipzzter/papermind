@@ -10,8 +10,21 @@ class User(Base):
 
     id: int = Column(Integer, primary_key=True, index=True)
     email: str = Column(String(255), unique=True, nullable=False, index=True)
-    hashed_password: str = Column(String(255), nullable=False)
+    # Nullable since the v2 pivot: Google-only users (see ``google_id``) have no
+    # password. ``authenticate_user`` must reject password login for a null-hash
+    # user cleanly rather than passing ``None`` to ``verify_password``.
+    hashed_password: str | None = Column(String(255), nullable=True)
     full_name: str = Column(String(255), nullable=True)
+    # Google Identity Services "sub" claim, set when a user signs in with Google
+    # (Session 1). Unique so one Google account maps to exactly one user;
+    # nullable because password-only users never set it (multiple NULLs are
+    # allowed under a unique index in Postgres).
+    google_id: str | None = Column(
+        String(255), unique=True, nullable=True, index=True
+    )
+    # Profile picture URL — Google's ``picture`` for Google users; null for
+    # password users (they render their initial via the UserAvatar primitive).
+    avatar_url: str | None = Column(String(1024), nullable=True)
     # User's own Gemini API key, encrypted at rest (Fernet). Nullable until set.
     gemini_api_key_encrypted: str = Column(Text, nullable=True)
     # Admins may publish global content and list all users. Bootstrapped from the

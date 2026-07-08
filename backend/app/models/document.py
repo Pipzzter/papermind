@@ -26,6 +26,25 @@ class IngestionStatus:
     ACTIVE = frozenset({PENDING, PROCESSING})
 
 
+class FileType:
+    """Canonical ``Document.file_type`` values (see DECISIONS D7).
+
+    Plain string constants (not a DB enum), mirroring ``IngestionStatus`` so a
+    new format can be added without an ``ALTER TYPE`` migration; the column is a
+    ``VARCHAR(20)`` with a ``'pdf'`` server default that backfills existing rows.
+    Session 3 owns the multi-format ingestion strategies keyed off this value.
+    """
+
+    PDF = "pdf"
+    MARKDOWN = "markdown"
+    TEXT = "text"
+    IMAGE = "image"
+
+    #: Every accepted file type — Session 3's upload endpoint validates against
+    #: this set after mapping a file extension to a type.
+    ALLOWED = frozenset({PDF, MARKDOWN, TEXT, IMAGE})
+
+
 class Document(Base):
     __tablename__ = "documents"
 
@@ -39,6 +58,15 @@ class Document(Base):
     )
     filename: str = Column(String(512), nullable=False)
     file_path: str = Column(String(1024), nullable=False)
+    # Source format of the uploaded file (see FileType). Server-defaults to
+    # 'pdf' so existing rows backfill on migration; Session 3 sets it explicitly
+    # per upload once multi-format ingestion lands.
+    file_type: str = Column(
+        String(20),
+        nullable=False,
+        server_default=FileType.PDF,
+        default=FileType.PDF,
+    )
     total_pages: int = Column(Integer, nullable=False, default=0)
     owner_id: int = Column(
         Integer,

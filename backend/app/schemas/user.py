@@ -35,6 +35,9 @@ class UserProfile(BaseModel):
     id: int
     email: EmailStr
     full_name: Optional[str] = None
+    # Profile picture URL (Google users get Google's picture; null otherwise —
+    # the frontend renders the user's initial via UserAvatar when null).
+    avatar_url: Optional[str] = None
     has_gemini_key: bool
     is_admin: bool = False
 

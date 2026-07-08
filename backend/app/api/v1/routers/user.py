@@ -3,13 +3,14 @@
 All routes here require authentication.
 """
 
+import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser
+from app.api.deps import CurrentAdmin, CurrentUser
 from app.core.security import encrypt_secret
 from app.db.session import get_session
 from app.models.user import User
@@ -23,6 +24,29 @@ from app.schemas.user import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# How long to wait when validating a submitted Gemini key (milliseconds).
+_GEMINI_VALIDATE_TIMEOUT_MS = 5000
+
+
+def _validate_gemini_key_sync(api_key: str) -> None:
+    """Make one cheap Gemini call to verify the key works; raise on failure.
+
+    Uses the official ``google-genai`` client directly (a lightweight
+    ``models.list`` call) with a short HTTP timeout. Any error (bad key, network,
+    timeout) is surfaced to the caller, which maps it to a 422. Runs synchronously
+    — call it via ``asyncio.to_thread`` so the event loop is not blocked.
+    """
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=_GEMINI_VALIDATE_TIMEOUT_MS),
+    )
+    # ``list`` returns a lazy pager; force at least one page so an invalid key
+    # actually raises here rather than on first real use.
+    next(iter(client.models.list()), None)
+
 
 @router.get("/me", response_model=UserProfile)
 async def get_me(user: CurrentUser) -> UserProfile:
@@ -32,6 +56,7 @@ async def get_me(user: CurrentUser) -> UserProfile:
         email=user.email,
         full_name=user.full_name,
         has_gemini_key=bool(user.gemini_api_key_encrypted),
+        is_admin=bool(user.is_admin),
     )
 
 
@@ -41,7 +66,23 @@ async def set_gemini_key(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ) -> GeminiKeyStatus:
-    """Store (encrypted) the caller's Gemini API key."""
+    """Validate then store (encrypted) the caller's Gemini API key.
+
+    The key is checked against the Gemini API before being saved; an invalid or
+    unreachable key is rejected with 422 so a broken key is never persisted.
+    """
+    try:
+        await asyncio.to_thread(_validate_gemini_key_sync, payload.api_key)
+    except Exception as exc:  # noqa: BLE001 - any client/network error => reject
+        logger.info("Rejected invalid Gemini key for user_id=%s: %s", user.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Could not validate the provided Gemini API key. Check the key "
+                "and try again."
+            ),
+        ) from exc
+
     user.gemini_api_key_encrypted = encrypt_secret(payload.api_key)
     session.add(user)
     await session.commit()
@@ -63,9 +104,13 @@ async def delete_gemini_key(
 
 @router.get("/", response_model=list[UserSummary])
 async def list_users(
-    _user: CurrentUser,
+    _admin: CurrentAdmin,
     session: AsyncSession = Depends(get_session),
 ) -> list[UserSummary]:
-    """List all users (used by the member picker). Auth required."""
+    """List all users. Admin only (returns every user's email — PII).
+
+    Non-admins get 403. The frontend member picker adds members by exact email
+    via the subjects router, so it does not depend on this listing.
+    """
     result = await session.execute(select(User).order_by(User.email))
     return [UserSummary.model_validate(u) for u in result.scalars().all()]

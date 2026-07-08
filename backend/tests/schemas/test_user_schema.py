@@ -18,12 +18,12 @@ def test_user_create_valid_payload():
     payload = UserCreate(
         email=cast(EmailStr, "demo@example.com"),
         full_name="Demo",
-        password="secret",
+        password="secretpw",
     )
 
     assert payload.email == "demo@example.com"
     assert payload.full_name == "Demo"
-    assert payload.password == "secret"
+    assert payload.password == "secretpw"
 
 
 def test_user_create_missing_email_raises():
@@ -37,13 +37,28 @@ def test_user_create_missing_password_raises():
 
 
 def test_user_create_full_name_optional_defaults_none():
-    payload = UserCreate(email=cast(EmailStr, "demo@example.com"), password="secret")
+    payload = UserCreate(email=cast(EmailStr, "demo@example.com"), password="secretpw")
     assert payload.full_name is None
 
 
 def test_user_create_rejects_short_password():
+    # Empty and any password under 8 characters must be rejected.
     with pytest.raises(ValidationError):
         UserCreate(email=cast(EmailStr, "demo@example.com"), password="")
+    with pytest.raises(ValidationError):
+        UserCreate(email=cast(EmailStr, "demo@example.com"), password="short7!")
+
+
+def test_user_create_accepts_min_length_password():
+    payload = UserCreate(
+        email=cast(EmailStr, "demo@example.com"), password="exactly8"
+    )
+    assert payload.password == "exactly8"
+
+
+def test_user_create_rejects_overly_long_password():
+    with pytest.raises(ValidationError):
+        UserCreate(email=cast(EmailStr, "demo@example.com"), password="a" * 129)
 
 
 def test_user_read_invalid_id_type_raises():

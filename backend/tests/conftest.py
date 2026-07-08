@@ -202,6 +202,26 @@ async def api_client(db_session):
     fastapi_app.dependency_overrides.pop(get_session, None)
 
 
+@pytest.fixture(autouse=True)
+def _disable_rate_limiting():
+    """Disable slowapi rate limiting for the whole suite.
+
+    The shared ``Limiter`` keeps per-IP counters in process memory, so the many
+    ``/auth/register`` and ``/auth/token`` calls across tests would otherwise
+    trip the strict per-IP limits and cause spurious 429s (and order-dependent
+    flakiness). Rate-limit *behavior* is covered directly in
+    ``tests/core/test_ratelimit.py`` with the limiter explicitly enabled.
+    """
+    from app.core.ratelimit import limiter
+
+    previous = limiter.enabled
+    limiter.enabled = False
+    try:
+        yield
+    finally:
+        limiter.enabled = previous
+
+
 @pytest.fixture()
 def mock_user_repository():
     """A fully mocked ``AsyncSession`` for service-layer unit tests (no DB)."""

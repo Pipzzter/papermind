@@ -99,9 +99,12 @@ The **"Ask about this page"** flow (`PageChatAgent`) is separate: it skips retri
 | `POSTGRES_USER` | yes | `postgres` | Database user |
 | `POSTGRES_PASSWORD` | yes | `postgres` | Database password |
 | `SECRET_KEY` | yes | — | Secret used for signing JWTs |
+| `ENCRYPTION_KEY` | no | — | Fernet key for encrypting secrets at rest (per-user Gemini keys), separate from `SECRET_KEY`. Generate via `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. If unset, derived from `SECRET_KEY` (dev-only, logs a warning). Changing it makes previously stored keys undecryptable (users re-enter). |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | yes | `30` | JWT access-token lifetime (minutes) |
 | `JWT_ALGORITHM` | yes | `HS256` | JWT signing algorithm |
 | `LOG_LEVEL` | no | `INFO` | Logging level |
+| `CORS_ORIGINS` | no | `http://localhost:5173` | Comma-separated allow-list of browser origins (credentials are enabled, so never `*`). Production example: `https://app.example.com,https://www.example.com` |
+| `ADMIN_EMAILS` | no | — | Comma-separated emails granted admin on register (and promoted at login if pre-existing). Admins may publish global content and list all users. |
 | `REDIS_URL` | no | — | Redis connection URL (optional; reserved for future caching/jobs) |
 | `EMAIL_FROM` | no | — | Default "from" address for outgoing email (optional) |
 | `SMTP_HOST` | no | — | SMTP server host (optional) |

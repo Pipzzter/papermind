@@ -17,6 +17,7 @@ beforeEach(() => {
     id: 1,
     email: 'ada@example.com',
     full_name: 'Ada Lovelace',
+    username: 'ada',
     avatar_url: null,
     has_gemini_key: true,
     is_admin: false,

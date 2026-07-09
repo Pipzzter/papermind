@@ -47,6 +47,8 @@ export const authApi = {
     email: string
     password: string
     full_name?: string
+    /** URL handle (optional server-side; the register form requires it). */
+    username?: string
   }): Promise<AuthResponse> {
     return api.post<AuthResponse>('/auth/register', data)
   },
@@ -98,6 +100,23 @@ export const usersApi = {
   },
   async list(): Promise<UserSummary[]> {
     return api.get<UserSummary[]>('/users/')
+  },
+  /**
+   * Set (or change) the caller's URL handle. Returns the updated profile.
+   * Rejects with an ApiError on 409 (taken) or 422 (invalid/reserved) — the
+   * caller maps those to a friendly field error.
+   */
+  async setUsername(username: string): Promise<User> {
+    return api.put<User>('/users/me/username', { username })
+  },
+  /**
+   * Live availability/validity check for a candidate handle (picker UI). Only a
+   * convenience — the authoritative checks run on setUsername.
+   */
+  async usernameAvailable(u: string): Promise<{ available: boolean; valid: boolean }> {
+    return api.get<{ available: boolean; valid: boolean }>(
+      `/users/username-available?u=${encodeURIComponent(u)}`,
+    )
   },
   async setGeminiKey(apiKey: string): Promise<{ has_gemini_key: boolean }> {
     return api.put<{ has_gemini_key: boolean }>('/users/me/gemini-key', { api_key: apiKey })

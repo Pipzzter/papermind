@@ -92,11 +92,13 @@ export const useAuthStore = defineStore('auth', () => {
     email: string,
     password: string,
     fullName?: string,
+    username?: string,
   ): Promise<void> {
     const res = await authApi.register({
       email,
       password,
       full_name: fullName?.trim() ? fullName.trim() : undefined,
+      username: username?.trim() ? username.trim() : undefined,
     })
     applyToken(res.access_token)
     await fetchMe()

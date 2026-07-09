@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { usernameGateRedirect } from './usernameGate'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -47,19 +48,31 @@ const router = createRouter({
       meta: { title: 'Profile' },
     },
     {
+      // Choose-your-handle gate (Google/legacy users land here before using the
+      // app; see the beforeEach username gate). Authed, not public.
+      path: '/choose-username',
+      name: 'choose-username',
+      component: () => import('@/pages/ChooseUsernamePage.vue'),
+      meta: { title: 'Choose a username' },
+    },
+    {
       path: '/chat',
       name: 'chat',
       component: () => import('@/pages/ChatPage.vue'),
       meta: { title: 'Chat' },
     },
     {
-      path: '/chat/:subjectSlug',
+      // Owner-scoped space URL: /chat/<owner-handle>/<space-slug>. Slugs are
+      // unique per owner, so both segments are needed to resolve a Space.
+      path: '/chat/:owner/:subjectSlug',
       name: 'chat-subject',
       component: () => import('@/pages/ChatPage.vue'),
       meta: { title: 'Chat' },
     },
     {
-      path: '/study/:subjectSlug?',
+      // Both segments optional so the bare /study (no Space selected) still
+      // works; the owner-scoped form is /study/<owner-handle>/<space-slug>.
+      path: '/study/:owner?/:subjectSlug?',
       name: 'study',
       component: () => import('@/pages/StudyPage.vue'),
       meta: { title: 'Study' },
@@ -81,6 +94,9 @@ const router = createRouter({
  * - Unauthenticated users are redirected to /login for any non-public route
  *   (carrying the intended path in ?redirect so we can return after login).
  * - Authenticated users who hit /login or /register are bounced to '/'.
+ * - Authenticated users without a username are gated to /choose-username before
+ *   any non-public route (see usernameGateRedirect); users who already have one
+ *   are bounced off /choose-username.
  */
 router.beforeEach((to) => {
   const auth = useAuthStore()
@@ -97,6 +113,17 @@ router.beforeEach((to) => {
   if (auth.isAuthenticated && isPublic) {
     return { name: 'home' }
   }
+
+  // Username gate (only once the profile has loaded; see usernameGate.ts).
+  const gate = usernameGateRedirect({
+    isAuthenticated: auth.isAuthenticated,
+    userLoaded: auth.user !== null,
+    username: auth.user?.username,
+    isPublic,
+    routeName: (to.name as string | undefined) ?? undefined,
+    fullPath: to.fullPath,
+  })
+  if (gate) return gate
 
   return true
 })

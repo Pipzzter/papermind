@@ -4,7 +4,8 @@
  * (private / public / community) — the section-specific buttons come in via the
  * `#actions` slot.
  *
- * The whole card is a link that opens the space in chat (`/chat/:slug`) using a
+ * The whole card is a link that opens the space in chat
+ * (`/chat/:owner/:slug`) using a
  * "stretched link" overlay: an absolutely-positioned <RouterLink> (z-1) covers
  * the card, while the action buttons sit in a layer above it (z-2) so they stay
  * independently clickable and don't trigger navigation.
@@ -12,6 +13,7 @@
  * Terminology: user-facing this is a "Space" (DECISIONS D1); the prop type stays
  * `Subject`.
  */
+import { computed } from 'vue'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 
@@ -24,8 +26,17 @@ const props = withDefaults(
   { badge: 'public' },
 )
 
-// Route that opens this space's chat (pre-selects it via :subjectSlug).
-const openTo = { name: 'chat-subject', params: { subjectSlug: props.subject.slug } }
+// Route that opens this space's chat, pre-selecting it via the owner-scoped URL
+// (/chat/<owner>/<slug>). If the owner has no handle (rare: owner deleted), fall
+// back to bare chat — the space can still be picked from the materials panel.
+const openTo = computed(() =>
+  props.subject.owner_username
+    ? {
+        name: 'chat-subject',
+        params: { owner: props.subject.owner_username, subjectSlug: props.subject.slug },
+      }
+    : { name: 'chat' },
+)
 </script>
 
 <template>

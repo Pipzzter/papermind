@@ -22,6 +22,7 @@ function makeSpace(id: number, overrides: Partial<Subject> = {}): Subject {
     is_global: false,
     is_owner: true,
     member_count: 0,
+    owner_username: `owner-${id}`,
     is_subscribed: false,
     ...overrides,
   }

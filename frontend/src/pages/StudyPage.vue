@@ -2,8 +2,9 @@
 /**
  * StudyPage — the study area for a subject.
  *
- * Route `/study/:subjectSlug?`. Resolves the slug to a subject via the subjects
- * API (falling back to a subject picker when no slug / unknown slug). Three tabs
+ * Route `/study/:owner?/:subjectSlug?`. Resolves the owner+slug to a subject via
+ * the subjects API (falling back to a subject picker when no/unknown slug). Slugs
+ * are unique per owner, so resolution matches on BOTH owner and slug. Three tabs
  * — Guides / Quizzes / Flashcards — each a self-contained component reading from
  * the study store. Shows a friendly banner when the user has no Gemini key
  * (generation needs it), matching the chat/upload pattern.
@@ -57,16 +58,19 @@ onMounted(async () => {
 })
 
 function resolveFromSlug() {
+  const owner = route.params.owner as string | undefined
   const slug = route.params.subjectSlug as string | undefined
-  if (slug) {
-    const match = subjects.value.find((s) => s.slug === slug)
+  if (owner && slug) {
+    const match = subjects.value.find(
+      (s) => s.owner_username === owner && s.slug === slug,
+    )
     if (match) {
       selectSubject(match, { updateUrl: false })
       return
     }
   }
-  // No slug or unknown slug: default to the first subject if there is exactly
-  // one, else leave the picker showing.
+  // No slug or unknown owner/slug: default to the first subject if there is
+  // exactly one, else leave the picker showing.
   const only = subjects.value.length === 1 ? subjects.value[0] : null
   if (only) {
     selectSubject(only)
@@ -78,7 +82,12 @@ function selectSubject(s: Subject, opts: { updateUrl?: boolean } = {}) {
   study.stopPolling()
   subject.value = s
   if (opts.updateUrl !== false) {
-    router.replace({ name: 'study', params: { subjectSlug: s.slug } })
+    // Owner-scoped study URL; bare /study when the owner has no handle (rare).
+    router.replace(
+      s.owner_username
+        ? { name: 'study', params: { owner: s.owner_username, subjectSlug: s.slug } }
+        : { name: 'study' },
+    )
   }
   study.loadAll(s.id).catch(() => {})
 }
@@ -87,9 +96,9 @@ function selectSubject(s: Subject, opts: { updateUrl?: boolean } = {}) {
 // don't keep fetching + mutating the store after the user navigates away.
 onUnmounted(() => study.stopPolling())
 
-// Re-resolve if the slug changes via navigation.
+// Re-resolve if the owner/slug changes via navigation.
 watch(
-  () => route.params.subjectSlug,
+  () => [route.params.owner, route.params.subjectSlug],
   () => {
     if (subjects.value.length) resolveFromSlug()
   },

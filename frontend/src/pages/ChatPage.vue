@@ -42,7 +42,7 @@ const toast = useToast()
 // A subject (folderId null) or a specific folder within a subject.
 const selectedContext = ref<SelectionContext | null>(null)
 
-/** True when a deep-linked /chat/:subjectSlug didn't match any Space. */
+/** True when a deep-linked /chat/:owner/:subjectSlug didn't match any Space. */
 const spaceNotFound = ref(false)
 
 /**
@@ -115,8 +115,9 @@ const noIndexedMaterials = computed(() => {
   )
 })
 
-// Load subjects + the global conversation list on mount. A /chat/:subjectSlug
-// preselects the matching Space, or surfaces a "space not found" notice.
+// Load subjects + the global conversation list on mount. A
+// /chat/:owner/:subjectSlug preselects the matching Space (slugs are unique per
+// owner, so match on BOTH), or surfaces a "space not found" notice.
 onMounted(async () => {
   try {
     await materials.loadSubjects()
@@ -131,9 +132,12 @@ onMounted(async () => {
     toast.error(e instanceof ApiError ? e.message : 'Could not load your chats.')
   })
 
+  const owner = route.params.owner as string | undefined
   const slug = route.params.subjectSlug as string | undefined
-  if (slug) {
-    const match = materials.subjects.find((s) => s.slug === slug)
+  if (owner && slug) {
+    const match = materials.subjects.find(
+      (s) => s.owner_username === owner && s.slug === slug,
+    )
     if (match) {
       selectedContext.value = { subjectId: match.id, folderId: null }
       materials.ensureMaterials(match.id)

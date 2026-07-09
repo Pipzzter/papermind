@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/api/client'
@@ -9,6 +9,12 @@ import FormField from '@/components/ui/FormField.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import GoogleSignInButton from '@/components/auth/GoogleSignInButton.vue'
+import {
+  normalizeUsernameInput,
+  isValidUsername,
+  usernameError,
+  USERNAME_HINT,
+} from '@/utils/username'
 
 const router = useRouter()
 const route = useRoute()
@@ -16,16 +22,29 @@ const auth = useAuthStore()
 const toast = useToast()
 
 const email = ref('')
+const username = ref('')
 const fullName = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const error = ref('')
+const usernameServerError = ref('')
 const passwordError = ref('')
 const confirmError = ref('')
 const submitting = ref(false)
 
 const PASSWORD_MIN = 8
 const PASSWORD_MAX = 128
+
+// Field error under the username input: a server 409/422 (cleared on edit) or
+// the live client-side format check.
+const usernameFieldError = computed(
+  () => usernameServerError.value || usernameError(username.value),
+)
+
+function onUsernameInput(value: string) {
+  username.value = normalizeUsernameInput(value)
+  usernameServerError.value = ''
+}
 
 // Only show the "or" divider + Google button when Google sign-in is configured.
 const googleEnabled = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim().length > 0
@@ -39,9 +58,15 @@ function redirectTarget(): string {
 async function onSubmit() {
   if (submitting.value) return
   error.value = ''
+  usernameServerError.value = ''
   passwordError.value = ''
   confirmError.value = ''
 
+  if (!isValidUsername(username.value)) {
+    usernameServerError.value =
+      usernameError(username.value) || 'Please choose a valid username.'
+    return
+  }
   if (password.value.length < PASSWORD_MIN) {
     passwordError.value = `Password must be at least ${PASSWORD_MIN} characters.`
     return
@@ -57,15 +82,29 @@ async function onSubmit() {
 
   submitting.value = true
   try {
-    await auth.register(email.value.trim(), password.value, fullName.value)
+    await auth.register(
+      email.value.trim(),
+      password.value,
+      fullName.value,
+      username.value.trim(),
+    )
     router.replace(redirectTarget())
   } catch (e) {
-    error.value =
-      e instanceof ApiError
-        ? e.status === 409
-          ? 'An account with this email already exists.'
-          : e.message
-        : 'Something went wrong. Please try again.'
+    if (e instanceof ApiError) {
+      // A 409 is email- or username-collision; a 422 is a bad username (password
+      // is pre-checked above). Route username issues to the field, email to the banner.
+      if (e.status === 409 && /username/i.test(e.message)) {
+        usernameServerError.value = 'That username is taken.'
+      } else if (e.status === 409) {
+        error.value = 'An account with this email already exists.'
+      } else if (e.status === 422) {
+        usernameServerError.value = 'That username is invalid or reserved.'
+      } else {
+        error.value = e.message
+      }
+    } else {
+      error.value = 'Something went wrong. Please try again.'
+    }
   } finally {
     submitting.value = false
   }
@@ -109,6 +148,18 @@ function onGoogleError(message: string) {
         required
       />
       <FormField
+        id="register-username"
+        :model-value="username"
+        label="Username"
+        icon="user"
+        placeholder="ada-lovelace"
+        autocomplete="username"
+        :hint="USERNAME_HINT"
+        :error="usernameFieldError"
+        required
+        @update:model-value="onUsernameInput"
+      />
+      <FormField
         id="register-name"
         v-model="fullName"
         label="Full name"
@@ -144,7 +195,13 @@ function onGoogleError(message: string) {
       <button
         type="submit"
         class="btn-primary w-full py-2.5 text-sm"
-        :disabled="submitting || !email.trim() || !password || !confirmPassword"
+        :disabled="
+          submitting ||
+          !email.trim() ||
+          !isValidUsername(username) ||
+          !password ||
+          !confirmPassword
+        "
       >
         <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
         <span>{{ submitting ? 'Creating account…' : 'Create account' }}</span>

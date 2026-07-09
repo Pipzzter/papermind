@@ -3,6 +3,12 @@ export interface User {
   email: string
   full_name: string | null
   /**
+   * URL handle used to scope space links (`/chat/<username>/<slug>`). Null until
+   * the user picks one — Google/legacy users are gated to a "choose username"
+   * page (the router redirects on a null value). See backend UserProfile.username.
+   */
+  username: string | null
+  /**
    * Profile picture URL. Set for Google-linked accounts (Google's picture);
    * null for password users, who render their initial via UserAvatar. Added in
    * the v2 pivot (Session 0) — see backend UserProfile.avatar_url.
@@ -35,6 +41,13 @@ export interface Subject {
   is_global: boolean
   is_owner: boolean
   member_count: number
+  /**
+   * The owner's URL handle, used to build owner-scoped space links
+   * (`/chat/<owner_username>/<slug>`). Null when the space has no owner (owner
+   * deleted) or the owner hasn't picked a handle. Slugs are unique per owner, so
+   * resolution matches on BOTH owner_username and slug.
+   */
+  owner_username: string | null
   /**
    * Whether the current user has subscribed ("added to my knowledge") this
    * subject. Present on entries from GET /subjects/public; optional elsewhere.

@@ -2,15 +2,75 @@
 import { ref, onMounted, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { subjectsApi, usersApi } from '@/api/services'
+import { ApiError } from '@/api/client'
+import { useToast } from '@/composables/useToast'
 import type { Subject } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
+import FormField from '@/components/ui/FormField.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import SubjectMembers from '@/components/profile/SubjectMembers.vue'
 import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
 import ConfirmModal from '@/components/ui/ConfirmModal.vue'
+import {
+  normalizeUsernameInput,
+  isValidUsername,
+  usernameError,
+  USERNAME_HINT,
+} from '@/utils/username'
 
 const auth = useAuthStore()
+const toast = useToast()
+
+// --- Username (URL handle) ---
+const editingUsername = ref(false)
+const usernameInput = ref('')
+const usernameSaving = ref(false)
+const usernameServerError = ref('')
+const usernameFieldError = computed(
+  () => usernameServerError.value || usernameError(usernameInput.value),
+)
+
+function startEditUsername() {
+  usernameInput.value = auth.user?.username ?? ''
+  usernameServerError.value = ''
+  editingUsername.value = true
+}
+
+function onUsernameInput(value: string) {
+  usernameInput.value = normalizeUsernameInput(value)
+  usernameServerError.value = ''
+}
+
+function cancelEditUsername() {
+  editingUsername.value = false
+  usernameServerError.value = ''
+}
+
+async function saveUsername() {
+  if (usernameSaving.value || !isValidUsername(usernameInput.value)) return
+  usernameSaving.value = true
+  usernameServerError.value = ''
+  try {
+    await usersApi.setUsername(usernameInput.value.trim())
+    await auth.fetchMe()
+    editingUsername.value = false
+    toast.success('Username updated.')
+  } catch (e) {
+    if (e instanceof ApiError) {
+      usernameServerError.value =
+        e.status === 409
+          ? 'That username is taken.'
+          : e.status === 422
+            ? 'That username is invalid or reserved.'
+            : e.message
+    } else {
+      usernameServerError.value = 'Failed to update username.'
+    }
+  } finally {
+    usernameSaving.value = false
+  }
+}
 
 // --- Subjects (owned) ---
 const subjects = ref<Subject[]>([])
@@ -161,6 +221,55 @@ function onSubjectDeleted(subjectId: number) {
             </div>
             <div class="truncate text-sm text-ink-muted">{{ auth.user?.email }}</div>
           </div>
+        </div>
+
+        <!-- Username (URL handle) -->
+        <div class="mt-5 border-t border-line pt-5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-sm font-medium text-ink-soft">Username</p>
+              <p class="mt-0.5 truncate text-sm text-ink-muted">
+                <span v-if="auth.user?.username">@{{ auth.user.username }}</span>
+                <span v-else class="italic">Not set — pick a handle for your space URLs.</span>
+              </p>
+            </div>
+            <button
+              v-if="!editingUsername"
+              type="button"
+              class="btn-ghost shrink-0 px-3 py-1.5 text-sm"
+              @click="startEditUsername"
+            >
+              <AppIcon name="edit" class="h-4 w-4" />
+              {{ auth.user?.username ? 'Change' : 'Set username' }}
+            </button>
+          </div>
+
+          <form v-if="editingUsername" class="mt-3 space-y-2.5" @submit.prevent="saveUsername">
+            <FormField
+              id="profile-username"
+              :model-value="usernameInput"
+              label="Username"
+              icon="user"
+              placeholder="ada-lovelace"
+              :hint="USERNAME_HINT"
+              :error="usernameFieldError"
+              autocomplete="username"
+              @update:model-value="onUsernameInput"
+            />
+            <div class="flex items-center gap-2">
+              <button
+                type="submit"
+                class="btn-primary px-4 py-2 text-sm"
+                :disabled="usernameSaving || !isValidUsername(usernameInput)"
+              >
+                <AppIcon v-if="usernameSaving" name="spinner" class="h-4 w-4 animate-spin" />
+                <span>{{ usernameSaving ? 'Saving…' : 'Save' }}</span>
+              </button>
+              <button type="button" class="btn-ghost px-4 py-2 text-sm" @click="cancelEditUsername">
+                Cancel
+              </button>
+            </div>
+          </form>
         </div>
       </section>
 

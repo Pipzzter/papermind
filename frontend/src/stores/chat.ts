@@ -18,7 +18,12 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { chatApi } from '@/api/services'
 import { ApiError, type SseEvent } from '@/api/client'
-import type { MessageInfo, SourceReference, ConversationInfo } from '@/types'
+import type {
+  MessageInfo,
+  SourceReference,
+  ConversationInfo,
+  ConversationSummary,
+} from '@/types'
 
 const LAST_CONV_PREFIX = 'papermind_last_conv_'
 
@@ -59,9 +64,19 @@ export const useChatStore = defineStore('chat', () => {
   /** Per-subject conversation lists for the history panel. */
   const conversationsBySubject = ref<Map<number, ConversationInfo[]>>(new Map())
 
+  /**
+   * Global, cross-space conversation list for the ChatGPT-style left sidebar
+   * (Session 4 / CONTRACTS C6). Newest-activity-first as returned by the API.
+   */
+  const conversations = ref<ConversationSummary[]>([])
+
   // Monotonic id for local message keys — replaces collision-prone Date.now().
   let messageSeq = 0
   const nextMessageId = () => ++messageSeq
+
+  // Monotonic token for openConversation so a slow earlier open can't clobber a
+  // faster later one (latest-wins guard — fixes the rapid-switch audit bug).
+  let openSeq = 0
 
   let abortController: AbortController | null = null
 
@@ -86,16 +101,33 @@ export const useChatStore = defineStore('chat', () => {
     writeLastConv(subjectId, null)
   }
 
-  /** Load (refresh) the conversation list for a subject's history panel. */
+  /** Load (refresh) the conversation list for a subject's history panel.
+   *  Errors propagate so callers can surface them (e.g. a toast) instead of the
+   *  panel silently reading "No chats yet" on a transient failure. */
   async function loadConversations(subjectId: number): Promise<void> {
     const list = await chatApi.listConversations(subjectId)
     conversationsBySubject.value.set(subjectId, list)
   }
 
-  /** Open an existing conversation: load its messages into the pane. */
+  /** Load (refresh) the GLOBAL cross-space conversation list for the sidebar.
+   *  Errors propagate for the caller to toast. */
+  async function loadAllConversations(): Promise<void> {
+    conversations.value = await chatApi.listAllConversations()
+  }
+
+  /** Open an existing conversation: load its messages into the pane.
+   *
+   *  Latest-wins: rapid row switching can fire several loads at once; only the
+   *  most recent one is allowed to write to the pane (an earlier, slower reply
+   *  is discarded) so the visible messages always match the active row. */
   async function openConversation(subjectId: number, id: number): Promise<void> {
     abort()
+    const seq = ++openSeq
+    // Reflect the target immediately so the active-row highlight tracks the
+    // click even before the messages arrive.
+    conversationId.value = id
     const detail = await chatApi.getConversation(id)
+    if (seq !== openSeq) return // a newer open superseded this one — drop it.
     messages.value = detail.messages.map((m) => ({
       ...m,
       id: nextMessageId(),
@@ -202,9 +234,32 @@ export const useChatStore = defineStore('chat', () => {
       streaming.value = false
       streamStarted.value = false
       abortController = null
-      // Refresh the history list so a newly-created conversation appears/titles.
+      // Refresh both lists so a newly-created conversation appears/titles in the
+      // per-space history AND the global sidebar. These are background refreshes,
+      // so their errors are swallowed (the turn itself already succeeded).
       loadConversations(subjectId).catch(() => {})
+      loadAllConversations().catch(() => {})
     }
+  }
+
+  /**
+   * Prepare a retry of the last turn after a failed/errored assistant reply:
+   * remove the errored assistant bubble + the user message that produced it and
+   * return that user message's text so the caller can re-send it (re-using the
+   * active context). Returns null when there's nothing retryable.
+   */
+  function popFailedTurnForRetry(): string | null {
+    const msgs = messages.value
+    const last = msgs[msgs.length - 1]
+    if (!last) return null
+    // Only retry a failed assistant turn (empty or "Error:"-prefixed).
+    if (last.role !== 'assistant') return null
+    if (last.content && !last.content.startsWith('Error:')) return null
+    msgs.pop() // drop the failed assistant bubble
+    const user = msgs[msgs.length - 1]
+    if (!user || user.role !== 'user') return null
+    msgs.pop() // drop the user message (the caller re-sends it fresh)
+    return user.content
   }
 
   /** Send a subject/folder-scoped message and stream the answer. */
@@ -249,7 +304,8 @@ export const useChatStore = defineStore('chat', () => {
     await _runStream(stream, params.displayContent, params.subjectId)
   }
 
-  /** Rename a conversation and update the cached list + any open title. */
+  /** Rename a conversation and update BOTH the per-subject cache and the global
+   *  sidebar list (+ any open title). */
   async function renameConversation(
     subjectId: number,
     id: number,
@@ -259,9 +315,12 @@ export const useChatStore = defineStore('chat', () => {
     const list = conversationsBySubject.value.get(subjectId)
     const found = list?.find((c) => c.id === id)
     if (found) found.title = title
+    const global = conversations.value.find((c) => c.id === id)
+    if (global) global.title = title
   }
 
-  /** Delete a conversation; if it was open, clear the pane. */
+  /** Delete a conversation; remove it from BOTH lists; if it was open, clear
+   *  the pane. */
   async function deleteConversation(subjectId: number, id: number): Promise<void> {
     await chatApi.deleteConversation(id)
     const list = conversationsBySubject.value.get(subjectId)
@@ -271,6 +330,7 @@ export const useChatStore = defineStore('chat', () => {
         list.filter((c) => c.id !== id),
       )
     }
+    conversations.value = conversations.value.filter((c) => c.id !== id)
     if (conversationId.value === id) {
       reset()
       writeLastConv(subjectId, null)
@@ -284,15 +344,18 @@ export const useChatStore = defineStore('chat', () => {
     streamStarted,
     needsKey,
     hasMessages,
+    conversations,
     conversationsFor,
     reset,
     newChat,
     loadConversations,
+    loadAllConversations,
     openConversation,
     restoreLastConversation,
     abort,
     sendMessage,
     sendPageQuestion,
+    popFailedTurnForRetry,
     renameConversation,
     deleteConversation,
   }

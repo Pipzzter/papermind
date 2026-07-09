@@ -21,6 +21,7 @@ import type {
   PageChatRequest,
   ConversationDetail,
   ConversationInfo,
+  ConversationSummary,
   StudyGuideListResponse,
   StudyGuideDetail,
   CreateGuideRequest,
@@ -300,6 +301,15 @@ export const chatApi = {
   },
   async listConversations(subjectId: number): Promise<ConversationInfo[]> {
     return api.get<ConversationInfo[]>(`/chat/subjects/${subjectId}/conversations`)
+  },
+  // --- Session 4: global conversation list for the left sidebar (CONTRACTS C6) ---
+  /**
+   * The caller's conversations across ALL spaces, newest-activity-first. Each
+   * row carries its space name + a derived `updated_at`, so the sidebar can
+   * group by recency without extra requests.
+   */
+  async listAllConversations(): Promise<ConversationSummary[]> {
+    return api.get<ConversationSummary[]>('/chat/conversations')
   },
   /** Rename a conversation (owner-only). Returns the updated conversation. */
   async renameConversation(conversationId: number, title: string): Promise<ConversationInfo> {

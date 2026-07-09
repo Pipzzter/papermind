@@ -2,17 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8">
+    <!-- Theme (Paper & Ink) FOUC guard: apply the persisted/system theme to
+         <html> before the app paints so there is no light->dark flash. Keep in
+         sync with composables/useTheme.ts (localStorage key `papermind_theme`). -->
+    <script>try{var t=localStorage.getItem("papermind_theme");
+if(t==="dark"||((!t||t==="system")&&matchMedia("(prefers-color-scheme: dark)").matches))
+document.documentElement.dataset.theme="dark"}catch(e){}</script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="icon" href="/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="PaperMind — AI knowledge assistant. Chat with your PDFs and get answers with citations that open the source page.">
-    <meta name="theme-color" content="#080b14">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    >
-    <title>PaperMind — Chat with your documents</title>
+    <meta name="description" content="PaperMind — the platform for students learning together. Chat with your documents and get answers with citations that open the source page.">
+    <meta name="theme-color" content="#fff8f0" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">
+    <title>PaperMind — Learn together</title>
   </head>
   <body>
     <div id="app"></div>

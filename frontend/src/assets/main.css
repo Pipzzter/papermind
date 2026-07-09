@@ -1,64 +1,89 @@
 @import "tailwindcss";
 
 /* ===========================================================================
-   PaperMind — "Scholarly Aurora" design system
-   Tailwind v4 CSS-first config. Tokens live in @theme and become utilities
-   (e.g. bg-surface, text-ink, rounded-xl2, shadow-glow).
+   PaperMind — "Paper & Ink" design system (v3)
+   Warm paper backgrounds, ink text, coral accent — in exact dark + light
+   variants. Tailwind v4 CSS-first: the raw palettes live as --pm-* custom
+   properties on :root (light, default) and html[data-theme="dark"] (dark), and
+   `@theme inline` maps every semantic --color-* token to its --pm-* var so the
+   theme can switch at runtime (no rebuild). Fonts are self-hosted and imported
+   in src/main.ts. See parallel-plan-v3/DESIGN.md §2.
    =========================================================================== */
-@theme {
-  /* --- Fonts --- */
-  --font-sans:
-    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    Helvetica, Arial, sans-serif;
-  --font-mono:
-    "JetBrains Mono", ui-monospace, "SFMono-Regular", "Menlo", "Consolas",
-    monospace;
 
-  /* --- Base canvas (deep slate-indigo) --- */
-  --color-canvas: #080b14;
-  --color-canvas-soft: #0b101c;
+/* --- Light palette (default) --- */
+:root {
+  color-scheme: light;
+  --pm-canvas: #fff8f0;         --pm-canvas-soft: #fdf4e7;
+  --pm-surface: #ffffff;        --pm-surface-soft: #fbf1e2;
+  --pm-surface-strong: #f7e7ce; --pm-surface-hover: #f6edde;
+  --pm-line: #eadfcc;           --pm-line-soft: #f1e8d8;   --pm-line-strong: #d9cbb2;
+  --pm-ink: #1e2a3a;            --pm-ink-soft: #475369;
+  --pm-ink-muted: #6e7789;      --pm-ink-faint: #98a0ae;
+  --pm-accent: #e76f51;         --pm-accent-strong: #d8603f;
+  --pm-accent-soft: #f0937b;    --pm-accent-ink: #b84a31;  /* readable coral for text on light */
+  --pm-amber: #f5b645;          --pm-amber-strong: #e9a63b;
+  --pm-success: #3f7159;        --pm-success-soft: #6fa68a;
+  --pm-danger: #c43d3d;         --pm-warn: #946200;
+  --pm-shadow-color: 30, 42, 58;                 /* ink RGB for shadows */
+  --pm-selection: rgba(231, 111, 81, 0.28);
+  --pm-accent-tint: rgba(231, 111, 81, 0.10);    /* hovers / citation chips */
+  --pm-accent-tint-strong: rgba(231, 111, 81, 0.18);
+  --pm-backdrop: rgba(30, 42, 58, 0.4);          /* modal backdrop (light) */
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --pm-canvas: #1a1a1a;         --pm-canvas-soft: #1f1f1f;
+  --pm-surface: #232323;        --pm-surface-soft: #282828;
+  --pm-surface-strong: #2a2a2a; --pm-surface-hover: #303030;
+  --pm-line: #3a3733;           --pm-line-soft: #2e2c29;   --pm-line-strong: #4a4640;
+  --pm-ink: #fdf2e2;            --pm-ink-soft: #d9cfc0;
+  --pm-ink-muted: #a89f92;      --pm-ink-faint: #7a7268;
+  --pm-accent: #e76f51;         --pm-accent-strong: #f0805f;   /* hover LIGHTENS on dark */
+  --pm-accent-soft: #f0937b;    --pm-accent-ink: #f2a38e;
+  --pm-amber: #f5b645;          --pm-amber-strong: #f7c266;
+  --pm-success: #6fa68a;        --pm-success-soft: #6fa68a;
+  --pm-danger: #f07a6b;         --pm-warn: #f5b645;
+  --pm-shadow-color: 0, 0, 0;
+  --pm-selection: rgba(231, 111, 81, 0.35);
+  --pm-accent-tint: rgba(231, 111, 81, 0.14);
+  --pm-accent-tint-strong: rgba(231, 111, 81, 0.22);
+  --pm-backdrop: rgba(0, 0, 0, 0.6);             /* modal backdrop (dark) */
+}
 
-  /* --- Elevated surfaces --- */
-  --color-surface: #111726;
-  --color-surface-soft: #161d30;
-  --color-surface-strong: #1c2438;
-  --color-surface-hover: #1f2840;
+@theme inline {
+  /* --- Fonts (self-hosted variable faces, imported in main.ts) --- */
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Playfair Display Variable", "Playfair Display", Georgia, serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
 
-  /* --- Borders / hairlines --- */
-  --color-line: #24304a;
-  --color-line-soft: #1a2236;
-  --color-line-strong: #33415f;
-
-  /* --- Text / ink --- */
-  --color-ink: #eef2fb;
-  --color-ink-soft: #aeb8d0;
-  --color-ink-muted: #717da0;
-  --color-ink-faint: #4d5878;
-
-  /* --- Accent: indigo → violet aurora --- */
-  --color-accent: #7c8bff;
-  --color-accent-strong: #5b6cff;
-  --color-accent-soft: #9aa6ff;
-  --color-accent-ink: #c5ccff;
-  --color-violet: #a779ff;
-  --color-violet-strong: #8b5cf6;
-
-  /* --- Functional --- */
-  --color-success: #4ade80;
-  --color-danger: #fb7185;
-  --color-warn: #fbbf24;
+  /* --- Semantic color tokens -> live --pm-* vars --- */
+  --color-canvas: var(--pm-canvas);           --color-canvas-soft: var(--pm-canvas-soft);
+  --color-surface: var(--pm-surface);         --color-surface-soft: var(--pm-surface-soft);
+  --color-surface-strong: var(--pm-surface-strong); --color-surface-hover: var(--pm-surface-hover);
+  --color-line: var(--pm-line);   --color-line-soft: var(--pm-line-soft);
+  --color-line-strong: var(--pm-line-strong);
+  --color-ink: var(--pm-ink);     --color-ink-soft: var(--pm-ink-soft);
+  --color-ink-muted: var(--pm-ink-muted);     --color-ink-faint: var(--pm-ink-faint);
+  --color-accent: var(--pm-accent);           --color-accent-strong: var(--pm-accent-strong);
+  --color-accent-soft: var(--pm-accent-soft); --color-accent-ink: var(--pm-accent-ink);
+  --color-amber: var(--pm-amber);             --color-amber-strong: var(--pm-amber-strong);
+  --color-violet: var(--pm-amber);            /* legacy alias — Session 3 removes usages */
+  --color-violet-strong: var(--pm-amber-strong); /* legacy alias */
+  --color-success: var(--pm-success);         --color-success-soft: var(--pm-success-soft);
+  --color-danger: var(--pm-danger);           --color-warn: var(--pm-warn);
 
   /* --- Radius scale --- */
-  --radius-xl2: 1.125rem;
-  --radius-xl3: 1.5rem;
+  --radius-xl2: 0.75rem;  --radius-xl3: 1rem;
 
-  /* --- Shadows --- */
-  --shadow-soft: 0 1px 2px rgba(2, 6, 18, 0.4), 0 8px 24px -12px rgba(2, 6, 18, 0.7);
-  --shadow-elevated:
-    0 1px 2px rgba(2, 6, 18, 0.5), 0 18px 48px -18px rgba(2, 6, 18, 0.85);
-  --shadow-glow: 0 0 0 1px rgba(124, 139, 255, 0.18), 0 12px 36px -10px rgba(91, 108, 255, 0.55);
+  /* --- Warm shadows (ink-tinted light / black dark, via --pm-shadow-color) --- */
+  --shadow-soft: 0 1px 2px rgba(var(--pm-shadow-color), 0.06),
+                 0 8px 24px -12px rgba(var(--pm-shadow-color), 0.14);
+  --shadow-elevated: 0 1px 2px rgba(var(--pm-shadow-color), 0.08),
+                     0 18px 48px -18px rgba(var(--pm-shadow-color), 0.28);
+  --shadow-glow: 0 0 0 1px var(--pm-accent-tint-strong),
+                 0 12px 32px -12px rgba(231, 111, 81, 0.35);  /* retired look; kept valid */
 
-  /* --- Animations --- */
+  /* --- Animations (unchanged) --- */
   --animate-fade-up: fade-up 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-fade-in: fade-in 0.4s ease both;
   --animate-bob: bob 1.2s ease-in-out infinite;
@@ -96,6 +121,16 @@
   }
 }
 
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
 /* ===========================================================================
    Base layer
    =========================================================================== */
@@ -112,31 +147,8 @@
     background-color: var(--color-canvas);
     color: var(--color-ink);
   }
-
-  /* App-wide ambient background: subtle aurora glows behind everything */
-  body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background:
-      radial-gradient(
-        50rem 32rem at 12% -8%,
-        rgba(91, 108, 255, 0.14),
-        transparent 60%
-      ),
-      radial-gradient(
-        46rem 30rem at 100% 0%,
-        rgba(139, 92, 246, 0.12),
-        transparent 60%
-      ),
-      radial-gradient(
-        40rem 30rem at 50% 120%,
-        rgba(124, 139, 255, 0.08),
-        transparent 60%
-      );
-  }
+  /* Clean paper canvas — the old aurora body::before glows are intentionally
+     gone (Paper & Ink is flat; dark gets no glow). */
 
   *:focus-visible {
     outline: 2px solid var(--color-accent);
@@ -145,13 +157,13 @@
   }
 
   ::selection {
-    background: rgba(124, 139, 255, 0.32);
+    background: var(--pm-selection);
     color: var(--color-ink);
   }
 }
 
 /* ===========================================================================
-   Custom scrollbars
+   Custom scrollbars + helpers
    =========================================================================== */
 @layer utilities {
   .scroll-thin {
@@ -175,68 +187,67 @@
     background-color: var(--color-ink-faint);
   }
 
-  /* Gradient text helper */
+  /* Gradient text helper — re-based warm (ink -> accent). */
   .text-gradient {
     background: linear-gradient(
       100deg,
       var(--color-ink) 0%,
-      var(--color-accent-ink) 45%,
-      var(--color-violet) 100%
+      var(--color-accent-ink) 55%,
+      var(--color-accent) 100%
     );
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
   }
 
+  /* Warm accent gradient (amber -> coral); used for logo/avatar tiles + hero accents. */
   .accent-gradient {
-    background: linear-gradient(
-      120deg,
-      var(--color-accent-strong),
-      var(--color-violet-strong)
-    );
+    background: linear-gradient(120deg, var(--color-amber), var(--color-accent));
+  }
+
+  /* Loading skeleton block (DESIGN §9): surface-strong fill with a soft pulse. */
+  .skeleton {
+    background-color: var(--color-surface-strong);
+    border-radius: var(--radius-xl2);
+    animation: skeleton-pulse 1.4s ease-in-out infinite;
   }
 }
 
 /* ===========================================================================
-   Reusable component classes
+   Reusable component classes (Paper & Ink — DESIGN §4–§6)
    =========================================================================== */
 @layer components {
-  /* Primary button: aurora gradient with glow on hover */
+  /* Primary button: solid coral (no gradient), AA-large text on the fill. */
   .btn-primary {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
     font-weight: 600;
-    color: #fff;
-    background: linear-gradient(
-      120deg,
-      var(--color-accent-strong),
-      var(--color-violet-strong)
-    );
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.9375rem;
+    color: #fff8f0;
+    background: var(--color-accent);
+    border: 1px solid transparent;
     border-radius: var(--radius-xl2);
     box-shadow: var(--shadow-soft);
     transition:
+      background 0.18s ease,
       transform 0.18s ease,
-      box-shadow 0.25s ease,
-      filter 0.2s ease;
+      box-shadow 0.25s ease;
   }
   .btn-primary:hover:not(:disabled) {
+    background: var(--color-accent-strong);
     transform: translateY(-1px);
-    box-shadow: var(--shadow-glow);
-    filter: brightness(1.06);
   }
   .btn-primary:active:not(:disabled) {
     transform: translateY(0);
-    filter: brightness(0.97);
   }
   .btn-primary:disabled {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  /* Ghost / secondary button */
+  /* Ghost / secondary-neutral button. */
   .btn-ghost {
     display: inline-flex;
     align-items: center;
@@ -263,26 +274,53 @@
     cursor: not-allowed;
   }
 
-  /* Destructive button: for confirming irreversible actions (delete). */
+  /* Outline button (the boards' "Secondary Button"): coral outline on paper. */
+  .btn-outline {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    color: var(--color-accent-ink);
+    background: transparent;
+    border: 1.5px solid var(--color-accent);
+    border-radius: var(--radius-xl2);
+    transition:
+      background 0.18s ease,
+      transform 0.18s ease;
+  }
+  .btn-outline:hover:not(:disabled) {
+    background: var(--pm-accent-tint);
+    transform: translateY(-1px);
+  }
+  .btn-outline:active:not(:disabled) {
+    transform: translateY(0);
+  }
+  .btn-outline:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* Destructive button: solid danger (no gradient), light text. */
   .btn-danger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
     font-weight: 600;
-    color: #fff;
-    background: linear-gradient(120deg, #e11d48, var(--color-danger));
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #fff8f0;
+    background: var(--color-danger);
+    border: 1px solid transparent;
     border-radius: var(--radius-xl2);
     box-shadow: var(--shadow-soft);
     transition:
+      background 0.18s ease,
       transform 0.18s ease,
-      box-shadow 0.25s ease,
-      filter 0.2s ease;
+      box-shadow 0.25s ease;
   }
   .btn-danger:hover:not(:disabled) {
     transform: translateY(-1px);
-    filter: brightness(1.06);
+    filter: brightness(1.05);
   }
   .btn-danger:active:not(:disabled) {
     transform: translateY(0);
@@ -293,19 +331,15 @@
     cursor: not-allowed;
   }
 
-  /* Surface card */
+  /* Surface card: flat surface + hairline (no gradient). */
   .card {
-    background: linear-gradient(
-      180deg,
-      var(--color-surface-soft),
-      var(--color-surface)
-    );
+    background: var(--color-surface);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-xl3);
     box-shadow: var(--shadow-soft);
   }
 
-  /* Small uppercase eyebrow label */
+  /* Small uppercase eyebrow label (accent-ink for AA on light). */
   .eyebrow {
     display: inline-flex;
     align-items: center;
@@ -314,7 +348,27 @@
     font-weight: 600;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--color-accent-soft);
+    color: var(--color-accent-ink);
+  }
+}
+
+/* Respect reduced-motion: drop hover-lift translates + skeleton pulse (§10). */
+@media (prefers-reduced-motion: reduce) {
+  .btn-primary,
+  .btn-outline,
+  .btn-danger {
+    transition: background 0.18s ease;
+  }
+  .btn-primary:hover:not(:disabled),
+  .btn-outline:hover:not(:disabled),
+  .btn-danger:hover:not(:disabled),
+  .btn-primary:active:not(:disabled),
+  .btn-outline:active:not(:disabled),
+  .btn-danger:active:not(:disabled) {
+    transform: none;
+  }
+  .skeleton {
+    animation: none;
   }
 }
 
@@ -370,12 +424,12 @@
   list-style: decimal;
 }
 .markdown a {
-  color: var(--color-accent-soft);
+  color: var(--color-accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 .markdown a:hover {
-  color: var(--color-accent-ink);
+  color: var(--color-accent);
 }
 .markdown strong {
   color: var(--color-ink);
@@ -384,7 +438,7 @@
 .markdown code {
   font-family: var(--font-mono);
   font-size: 0.82em;
-  background: rgba(124, 139, 255, 0.12);
+  background: var(--pm-accent-tint);
   color: var(--color-accent-ink);
   padding: 0.12em 0.4em;
   border-radius: 6px;
@@ -444,9 +498,9 @@
   padding: 0 0.4rem;
   margin: 0 0.1rem;
   vertical-align: baseline;
-  background-color: rgba(124, 139, 255, 0.16);
-  color: var(--color-accent-soft);
-  border: 1px solid rgba(124, 139, 255, 0.3);
+  background-color: var(--pm-accent-tint);
+  color: var(--color-accent-ink);
+  border: 1px solid var(--pm-accent-tint-strong);
   border-radius: 6px;
   font-size: 0.72rem;
   font-weight: 600;
@@ -460,9 +514,9 @@
     transform 0.1s ease;
 }
 .citation-btn:hover {
-  background-color: rgba(124, 139, 255, 0.32);
-  color: var(--color-accent-ink);
-  box-shadow: 0 0 0 3px rgba(124, 139, 255, 0.14);
+  background-color: var(--pm-accent-tint-strong);
+  color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--pm-accent-tint);
 }
 .citation-btn:active {
   transform: scale(0.94);

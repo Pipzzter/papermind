@@ -18,6 +18,9 @@
     "format": "prettier --write --experimental-cli src/"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.2.8",
+    "@fontsource-variable/jetbrains-mono": "^5.2.8",
+    "@fontsource-variable/playfair-display": "^5.2.8",
     "@tailwindcss/vite": "^4.2.0",
     "jszip": "^3.10.1",
     "markdown-it": "^14.1.1",

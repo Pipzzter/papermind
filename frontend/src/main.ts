@@ -1,6 +1,13 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
+// Self-hosted variable fonts (Paper & Ink — DESIGN §3). No font CDN: privacy
+// story for universities. Playfair Display = display face (font-display utility);
+// Inter = UI face (font-sans); JetBrains Mono = code (font-mono).
+import '@fontsource-variable/playfair-display'
+import '@fontsource-variable/inter'
+import '@fontsource-variable/jetbrains-mono'
+
 import App from './App.vue'
 import router from './router'
 import './assets/main.css'

@@ -93,7 +93,7 @@ async function confirmRemove() {
       <div>
         <p class="font-medium text-ink">No study guides yet</p>
         <p class="mt-1 text-sm text-ink-muted">
-          Generate one from a subject, folder, or a single document.
+          Generate one from a space, folder, or a single document.
         </p>
       </div>
       <button type="button" class="btn-primary mt-2 px-4 py-2 text-sm" @click="showModal = true">

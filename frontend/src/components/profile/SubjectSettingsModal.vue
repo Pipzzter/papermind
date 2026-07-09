@@ -7,7 +7,6 @@
  */
 import { ref } from 'vue'
 import { subjectsApi } from '@/api/services'
-import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/api/client'
 import type { Subject } from '@/types'
 import AppModal from '@/components/ui/AppModal.vue'
@@ -23,8 +22,6 @@ const emit = defineEmits<{
   /** Ask the parent to open the destructive delete confirm for this subject. */
   (e: 'request-delete'): void
 }>()
-
-const auth = useAuthStore()
 
 const name = ref(props.subject.name)
 const description = ref(props.subject.description ?? '')
@@ -47,8 +44,8 @@ async function onSave() {
     if (trimmed !== props.subject.name) body.name = trimmed
     if (description.value.trim() !== (props.subject.description ?? ''))
       body.description = description.value.trim()
-    // Only admins may change visibility; include it only when it actually changed.
-    if (auth.isAdmin && isGlobal.value !== props.subject.is_global)
+    // Include visibility only when it actually changed (any owner may publish).
+    if (isGlobal.value !== props.subject.is_global)
       body.is_global = isGlobal.value
 
     if (Object.keys(body).length === 0) {
@@ -72,7 +69,7 @@ async function onSave() {
 
 <template>
   <AppModal
-    title="Subject settings"
+    title="Space settings"
     :description="`Edit “${subject.name}”.`"
     :persistent="saving"
     :hide-close="saving"
@@ -86,7 +83,7 @@ async function onSave() {
         v-model="name"
         label="Name"
         icon="book"
-        placeholder="Subject name"
+        placeholder="Space name"
         required
       />
       <FormField
@@ -96,9 +93,8 @@ async function onSave() {
         placeholder="Optional short description"
       />
 
-      <!-- Publish toggle — admins only (only admins may set is_global). -->
+      <!-- Publish toggle — any owner may make their space public. -->
       <label
-        v-if="auth.isAdmin"
         class="flex cursor-pointer items-start gap-3 rounded-xl2 border border-line bg-surface-soft/60 px-3.5 py-3 transition-colors hover:border-line-strong"
       >
         <input v-model="isGlobal" type="checkbox" class="sr-only" :disabled="saving" />
@@ -114,7 +110,7 @@ async function onSave() {
             Public to everyone
           </span>
           <span class="mt-0.5 block text-xs text-ink-muted">
-            When on, this subject is discoverable by all users in the community library.
+            When on, this space is discoverable by all users in the community library.
           </span>
         </span>
       </label>
@@ -128,10 +124,10 @@ async function onSave() {
         <div class="min-w-0">
           <p class="flex items-center gap-1.5 text-sm font-semibold text-danger">
             <AppIcon name="alert" class="h-4 w-4" />
-            Delete subject
+            Delete space
           </p>
           <p class="mt-0.5 text-xs text-ink-muted">
-            Permanently removes this subject and all its documents and chats.
+            Permanently removes this space and all its documents and chats.
           </p>
         </div>
         <button

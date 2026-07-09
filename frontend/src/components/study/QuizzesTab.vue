@@ -101,7 +101,7 @@ const mixes: { value: QuestionMix; label: string }[] = [
       <div>
         <p class="font-medium text-ink">No quizzes yet</p>
         <p class="mt-1 text-sm text-ink-muted">
-          Generate a quiz to test yourself on this subject.
+          Generate a quiz to test yourself on this space.
         </p>
       </div>
       <button type="button" class="btn-primary mt-2 px-4 py-2 text-sm" @click="showModal = true">

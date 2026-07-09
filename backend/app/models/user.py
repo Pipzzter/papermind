@@ -35,6 +35,12 @@ class User(Base):
     # Profile picture URL — Google's ``picture`` for Google users; null for
     # password users (they render their initial via the UserAvatar primitive).
     avatar_url: str | None = Column(String(1024), nullable=True)
+    # Public-profile fields (v3, DECISIONS D4). ``github_url`` is normalized
+    # server-side to ``https://github.com/<handle>`` (Session 2); ``bio`` is a
+    # short free-text blurb. Both are surfaced on the public profile at
+    # ``/u/:username`` and never expose the user's email.
+    github_url: str | None = Column(String(255), nullable=True)
+    bio: str | None = Column(String(500), nullable=True)
     # User's own Gemini API key, encrypted at rest (Fernet). Nullable until set.
     gemini_api_key_encrypted: str = Column(Text, nullable=True)
     # Admins may publish global content and list all users. Bootstrapped from the

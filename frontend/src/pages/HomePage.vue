@@ -2,20 +2,18 @@
 /**
  * HomePage — the dual-mode `/` switcher (DECISIONS D7).
  *
- * Guests see the marketing LandingView; authed users see the interim
- * DashboardPlaceholder. The template is kept deliberately trivial so Session 5
- * only has to swap the AUTHED branch below: replace <DashboardPlaceholder /> with
- * the real <DashboardView /> (guest branch stays LandingView).
+ * Guests see the marketing LandingView; authed users see the Home dashboard.
+ * Session 5 swapped the authed branch from the interim DashboardPlaceholder
+ * (now retired) to the real DashboardView; the guest branch stays LandingView.
  */
 import { useAuthStore } from '@/stores/auth'
 import LandingView from '@/components/home/LandingView.vue'
-import DashboardPlaceholder from '@/components/home/DashboardPlaceholder.vue'
+import DashboardView from '@/pages/DashboardView.vue'
 
 const auth = useAuthStore()
 </script>
 
 <template>
-  <!-- Session 5: swap DashboardPlaceholder -> DashboardView on this authed branch. -->
-  <DashboardPlaceholder v-if="auth.isAuthenticated" />
+  <DashboardView v-if="auth.isAuthenticated" />
   <LandingView v-else />
 </template>

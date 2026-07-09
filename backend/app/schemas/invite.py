@@ -10,21 +10,12 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-# NOTE (S6 dedup): local UserRef; canonical lives in schemas/user.py (S2).
-# Session 2 owns the canonical Pydantic ``UserRef`` (``backend/app/schemas/user.py``)
-# and runs in PARALLEL with this session, so it cannot be imported here without
-# breaking this worktree's build/tests. This local copy matches the C2/C3 shape
-# exactly (id, username, full_name, avatar_url — deliberately no email, per D5);
-# Session 6 removes this duplicate in favour of the canonical one.
-class UserRef(BaseModel):
-    """The only user shape allowed on shared/public surfaces (D5): no email."""
-
-    id: int
-    username: Optional[str] = None
-    full_name: Optional[str] = None
-    avatar_url: Optional[str] = None
-
-    model_config = {"from_attributes": True}
+# ``UserRef`` — the email-less shared-surface user shape (DECISIONS D5) — is owned
+# by Session 2 in ``app.schemas.user``. During Wave 1 this module carried a local
+# copy so the invite worktree could build in parallel; Session 6 removed that
+# duplicate and re-imports the single canonical definition. ``InvitePreview`` (and
+# the invites router, which imports ``UserRef`` from here) reference this one.
+from app.schemas.user import UserRef
 
 
 class InviteCreate(BaseModel):

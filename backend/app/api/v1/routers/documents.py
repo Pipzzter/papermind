@@ -25,6 +25,7 @@ from app.schemas.document import (
 from app.services.access import (
     ensure_can_set_global,
     require_document_access,
+    require_document_fetch_access,
     require_document_owner,
     require_subject_access,
     require_user_gemini_key,
@@ -514,8 +515,12 @@ async def serve_document_file(
     ``media_type`` is derived from the document's ``file_type`` (pdf / markdown /
     text / image). Served **inline** (not an attachment) so the viewer can render
     it in place; the frontend fetches it as an authenticated blob regardless.
+
+    Uses ``require_document_fetch_access`` (not plain ``require_document_access``)
+    so a non-owner/non-member browsing a public space cannot pull an "Only me"
+    document's raw bytes by id — it 404s (CONTRACTS C5 direct-fetch IDOR fix).
     """
-    document = await require_document_access(session, document_id, user)
+    document = await require_document_fetch_access(session, document_id, user)
 
     file_path = Path(document.file_path)
     if not file_path.exists():
@@ -540,8 +545,12 @@ async def serve_page_image(
 
     Page images exist only for PDFs; a non-PDF document returns 400 (the viewer
     renders those formats directly and never calls this endpoint).
+
+    Uses ``require_document_fetch_access`` so an "Only me" document in a public
+    space is not reachable by a non-owner/non-member via its page-image URL
+    either (404 before any rendering — CONTRACTS C5 direct-fetch IDOR fix).
     """
-    document = await require_document_access(session, document_id, user)
+    document = await require_document_fetch_access(session, document_id, user)
 
     if document.file_type != FileType.PDF:
         raise HTTPException(

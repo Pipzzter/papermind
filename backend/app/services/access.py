@@ -185,6 +185,41 @@ async def require_document_access(
     return document
 
 
+async def require_document_fetch_access(
+    session: AsyncSession, document_id: int, user: User
+) -> Document:
+    """Load a document for RAW-BYTE / page-image serving, enforcing per-doc visibility.
+
+    Stricter than ``require_document_access``: inside a *public* space a
+    non-owner/non-member may fetch ONLY a ``is_global`` ("Shared") document's
+    bytes — an "Only me" (``is_global=False``) document returns **404** (hidden,
+    not merely forbidden) even though its parent space is world-readable.
+
+    This closes the direct-fetch IDOR residual documented in CONTRACTS C5:
+    ``document_accessible`` deliberately allows ANY document in a public space
+    by id (its ``subject_accessible`` fallback is satisfied by
+    ``subject.is_global``), so the serving endpoints layer ``visible_document_ids``
+    on top — the same rule already enforced in listing (``list_documents``) and
+    RAG retrieval — so a community browser can never pull another user's private
+    material by guessing its id.
+
+    Order matters: ``require_document_access`` runs first (so a truly private
+    space still 403s and an unknown id still 404s), then the visibility filter is
+    applied. Owners and explicit members are unrestricted
+    (``visible_document_ids`` returns its ``None`` sentinel). 404 (not 403) hides
+    the very existence of the private document from a non-member.
+    """
+    document = await require_document_access(session, document_id, user)
+    subject = await get_subject_or_404(session, subject_id=document.subject_id)
+    allowed = await visible_document_ids(session, subject, user.id)
+    if allowed is not None and document.id not in set(allowed):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    return document
+
+
 async def require_document_owner(
     session: AsyncSession, document_id: int, user: User
 ) -> Document:

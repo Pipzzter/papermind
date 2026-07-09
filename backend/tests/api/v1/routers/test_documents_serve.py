@@ -197,3 +197,140 @@ async def test_page_image_400_for_non_pdf(
     # Page images are PDF-only.
     assert resp.status_code == status.HTTP_400_BAD_REQUEST
     assert "PDF" in resp.json()["detail"]
+
+
+# --- C5 direct-fetch IDOR: per-document visibility on serving (Session 6) ----
+#
+# document_accessible() returns true for ANY document in a PUBLIC space (its
+# subject_accessible fallback is satisfied by subject.is_global), so before the
+# fix a non-member could fetch an "Only me" (is_global=False) document's raw
+# bytes / page image by guessing its id. The serving endpoints now layer
+# visible_document_ids() on top (require_document_fetch_access), matching the
+# rule already enforced on listing + RAG retrieval.
+
+
+async def _make_public_subject_with_doc(
+    session, owner_id: int, tmp_path, *, doc_is_global: bool, slug: str,
+    content: bytes = b"%PDF-1.4 fake pdf bytes",
+):
+    """A PUBLIC space (is_global=True) owning one PDF with the given per-document
+    visibility (``doc_is_global`` -> Shared vs. Only-me)."""
+    subject = Subject(name="P", slug=slug, owner_id=owner_id, is_global=True)
+    session.add(subject)
+    await session.commit()
+    await session.refresh(subject)
+
+    path = tmp_path / f"{slug}.pdf"
+    path.write_bytes(content)
+
+    doc = Document(
+        subject_id=subject.id,
+        filename=f"{slug}.pdf",
+        file_path=str(path),
+        file_type="pdf",
+        total_pages=1,
+        owner_id=owner_id,
+        is_global=doc_is_global,
+    )
+    session.add(doc)
+    await session.commit()
+    await session.refresh(doc)
+    return subject, doc
+
+
+async def test_non_member_cannot_fetch_only_me_doc_in_public_space(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    """C5 IDOR: an "Only me" doc in a PUBLIC space is NOT fetchable by a
+    non-owner/non-member — 404 (hidden), despite the space being world-readable."""
+    _owner_token = await _register_and_token(async_client, "c5owner@serve.com")
+    owner_id = await _user_id(db_session, "c5owner@serve.com")
+    _subject, doc = await _make_public_subject_with_doc(
+        db_session, owner_id, tmp_path, doc_is_global=False, slug="c5-priv"
+    )
+
+    stranger_token = await _register_and_token(async_client, "c5stranger@serve.com")
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/file",
+        headers={"Authorization": f"Bearer {stranger_token}"},
+    )
+    assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_member_can_fetch_only_me_doc_in_public_space(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    """An explicit member (owner-added collaborator) sees ALL docs, including the
+    space's "Only me" materials — the fix must not lock members out."""
+    _owner_token = await _register_and_token(async_client, "c5owner2@serve.com")
+    owner_id = await _user_id(db_session, "c5owner2@serve.com")
+    subject, doc = await _make_public_subject_with_doc(
+        db_session, owner_id, tmp_path, doc_is_global=False, slug="c5-priv2"
+    )
+
+    member_token = await _register_and_token(async_client, "c5member@serve.com")
+    member_id = await _user_id(db_session, "c5member@serve.com")
+    db_session.add(SubjectMember(subject_id=subject.id, user_id=member_id))
+    await db_session.commit()
+
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/file",
+        headers={"Authorization": f"Bearer {member_token}"},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    assert resp.content == b"%PDF-1.4 fake pdf bytes"
+
+
+async def test_owner_can_fetch_only_me_doc_in_public_space(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    """The space owner can always fetch their own "Only me" document."""
+    owner_token = await _register_and_token(async_client, "c5owner3@serve.com")
+    owner_id = await _user_id(db_session, "c5owner3@serve.com")
+    _subject, doc = await _make_public_subject_with_doc(
+        db_session, owner_id, tmp_path, doc_is_global=False, slug="c5-priv3"
+    )
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/file",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+
+
+async def test_non_member_can_fetch_shared_doc_in_public_space(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    """A "Shared" (is_global=True) doc in a public space stays publicly fetchable
+    — the fix must not regress legitimate community sharing."""
+    _owner_token = await _register_and_token(async_client, "c5owner4@serve.com")
+    owner_id = await _user_id(db_session, "c5owner4@serve.com")
+    _subject, doc = await _make_public_subject_with_doc(
+        db_session, owner_id, tmp_path, doc_is_global=True, slug="c5-shared"
+    )
+
+    stranger_token = await _register_and_token(async_client, "c5stranger2@serve.com")
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/file",
+        headers={"Authorization": f"Bearer {stranger_token}"},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+
+
+async def test_non_member_cannot_fetch_only_me_page_image_in_public_space(
+    async_client: AsyncClient, db_session, tmp_path
+):
+    """The page-image endpoint applies the same per-doc visibility: a non-member
+    cannot reach an "Only me" PDF's page image in a public space (404 BEFORE any
+    render, so existence stays hidden)."""
+    _owner_token = await _register_and_token(async_client, "c5owner5@serve.com")
+    owner_id = await _user_id(db_session, "c5owner5@serve.com")
+    _subject, doc = await _make_public_subject_with_doc(
+        db_session, owner_id, tmp_path, doc_is_global=False, slug="c5-pageimg"
+    )
+
+    stranger_token = await _register_and_token(async_client, "c5stranger3@serve.com")
+    resp = await async_client.get(
+        f"/api/v1/documents/{doc.id}/pages/0/image",
+        headers={"Authorization": f"Bearer {stranger_token}"},
+    )
+    assert resp.status_code == status.HTTP_404_NOT_FOUND

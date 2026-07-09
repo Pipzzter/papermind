@@ -258,5 +258,6 @@ export const useStudyStore = defineStore('study', () => {
     deleteGuide,
     deleteQuiz,
     deleteDeck,
+    stopPolling,
   }
 })

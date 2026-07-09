@@ -8,7 +8,7 @@
  * the study store. Shows a friendly banner when the user has no Gemini key
  * (generation needs it), matching the chat/upload pattern.
  */
-import { ref, onMounted, watch, computed } from 'vue'
+import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { subjectsApi } from '@/api/services'
 import { useAuthStore } from '@/stores/auth'
@@ -50,7 +50,7 @@ onMounted(async () => {
     subjects.value = res.subjects
     resolveFromSlug()
   } catch {
-    subjectsError.value = 'Could not load your subjects.'
+    subjectsError.value = 'Could not load your spaces.'
   } finally {
     loadingSubjects.value = false
   }
@@ -74,12 +74,18 @@ function resolveFromSlug() {
 }
 
 function selectSubject(s: Subject, opts: { updateUrl?: boolean } = {}) {
+  // Stop any generation polling for the space we're leaving before switching.
+  study.stopPolling()
   subject.value = s
   if (opts.updateUrl !== false) {
     router.replace({ name: 'study', params: { subjectSlug: s.slug } })
   }
   study.loadAll(s.id).catch(() => {})
 }
+
+// Cancel all generation polling when the study view is torn down, so timers
+// don't keep fetching + mutating the store after the user navigates away.
+onUnmounted(() => study.stopPolling())
 
 // Re-resolve if the slug changes via navigation.
 watch(
@@ -106,7 +112,7 @@ watch(
 
       <!-- Subject switcher -->
       <div v-if="subjects.length > 1 || subject" class="min-w-52">
-        <label class="mb-1 block text-xs font-medium text-ink-muted">Subject</label>
+        <label class="mb-1 block text-xs font-medium text-ink-muted">Space</label>
         <select
           :value="subject?.id ?? ''"
           class="w-full rounded-xl border border-line bg-surface-soft px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
@@ -118,7 +124,7 @@ watch(
             }
           "
         >
-          <option value="" disabled>Choose a subject…</option>
+          <option value="" disabled>Choose a space…</option>
           <option v-for="s in subjects" :key="s.id" :value="s.id">{{ s.name }}</option>
         </select>
       </div>
@@ -154,9 +160,9 @@ watch(
     >
       <AppIcon name="graduation" class="h-10 w-10 text-ink-faint" />
       <div>
-        <p class="font-medium text-ink">No subjects yet</p>
+        <p class="font-medium text-ink">No spaces yet</p>
         <p class="mt-1 text-sm text-ink-muted">
-          Create a subject and upload material first, then come back to study.
+          Create a space and upload material first, then come back to study.
         </p>
       </div>
       <RouterLink to="/library" class="btn-primary mt-2 px-4 py-2 text-sm">
@@ -170,7 +176,7 @@ watch(
       class="card grid place-items-center gap-3 px-6 py-20 text-center"
     >
       <AppIcon name="compass" class="h-10 w-10 text-ink-faint" />
-      <p class="font-medium text-ink">Choose a subject to start studying</p>
+      <p class="font-medium text-ink">Choose a space to start studying</p>
       <p class="text-sm text-ink-muted">Pick one from the dropdown above.</p>
     </div>
 

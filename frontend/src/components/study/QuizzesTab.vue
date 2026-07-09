@@ -10,7 +10,9 @@ import { ApiError } from '@/api/client'
 import GenerateModal from '@/components/study/GenerateModal.vue'
 import QuizRunner from '@/components/study/QuizRunner.vue'
 import StatusBadge from '@/components/study/StatusBadge.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { useToast } from '@/composables/useToast'
 import type { StudyScope, QuestionMix } from '@/types'
 
 const props = defineProps<{ subjectId: number }>()
@@ -23,6 +25,9 @@ const modalError = ref('')
 
 const numQuestions = ref(10)
 const questionMix = ref<QuestionMix>('mixed')
+const toast = useToast()
+const pendingDelete = ref<{ id: number; title: string } | null>(null)
+const deleting = ref(false)
 
 const quizzes = computed(() => study.studyFor(props.subjectId).quizzes)
 
@@ -45,11 +50,21 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
   }
 }
 
-async function remove(id: number) {
+function askRemove(q: { id: number; title: string }) {
+  pendingDelete.value = { id: q.id, title: q.title }
+}
+
+async function confirmRemove() {
+  if (!pendingDelete.value || deleting.value) return
+  deleting.value = true
   try {
-    await study.deleteQuiz(props.subjectId, id)
-  } catch {
-    /* ignore */
+    await study.deleteQuiz(props.subjectId, pendingDelete.value.id)
+    toast.success('Quiz deleted.')
+    pendingDelete.value = null
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Could not delete the quiz.')
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -126,9 +141,10 @@ const mixes: { value: QuestionMix; label: string }[] = [
           </button>
           <button
             type="button"
-            class="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger"
+            class="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-50"
             aria-label="Delete quiz"
-            @click="remove(q.id)"
+            :disabled="deleting && pendingDelete?.id === q.id"
+            @click="askRemove(q)"
           >
             <AppIcon name="trash" class="h-4 w-4" />
           </button>
@@ -182,5 +198,16 @@ const mixes: { value: QuestionMix; label: string }[] = [
         </div>
       </template>
     </GenerateModal>
+
+    <ConfirmModal
+      v-if="pendingDelete"
+      title="Delete quiz?"
+      :message="`“${pendingDelete.title}” and any attempts will be permanently deleted. This can’t be undone.`"
+      confirm-label="Delete"
+      danger
+      :loading="deleting"
+      @confirm="confirmRemove"
+      @cancel="pendingDelete = null"
+    />
   </div>
 </template>

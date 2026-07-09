@@ -20,15 +20,13 @@ const tone = computed(
   () =>
     ({
       pending: 'text-ink-muted border-line bg-surface-soft',
-      generating: 'text-accent-soft border-accent/30 bg-accent/10',
+      generating: 'text-accent-ink border-accent/30 bg-accent/10',
       completed: 'text-success border-success/30 bg-success/10',
       failed: 'text-danger border-danger/30 bg-danger/10',
     })[props.status],
 )
 
-const isBusy = computed(
-  () => props.status === 'pending' || props.status === 'generating',
-)
+const isBusy = computed(() => props.status === 'pending' || props.status === 'generating')
 </script>
 
 <template>
@@ -36,11 +34,7 @@ const isBusy = computed(
     class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[0.7rem] font-medium"
     :class="tone"
   >
-    <AppIcon
-      v-if="isBusy"
-      name="spinner"
-      class="h-3 w-3 animate-spin"
-    />
+    <AppIcon v-if="isBusy" name="spinner" class="h-3 w-3 animate-spin" />
     <AppIcon v-else-if="status === 'completed'" name="check" class="h-3 w-3" />
     <AppIcon v-else name="alert" class="h-3 w-3" />
     {{ label }}

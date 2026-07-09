@@ -29,7 +29,12 @@ const finished = ref(false)
 const grades: { value: ReviewGradeValue; label: string; key: string; tone: string }[] = [
   { value: 0, label: 'Again', key: '1', tone: 'text-danger border-danger/40 hover:bg-danger/10' },
   { value: 3, label: 'Hard', key: '2', tone: 'text-ink-soft border-line hover:bg-surface-hover' },
-  { value: 4, label: 'Good', key: '3', tone: 'text-accent-soft border-accent/40 hover:bg-accent/10' },
+  {
+    value: 4,
+    label: 'Good',
+    key: '3',
+    tone: 'text-accent-ink border-accent/40 hover:bg-accent/10',
+  },
   { value: 5, label: 'Easy', key: '4', tone: 'text-success border-success/40 hover:bg-success/10' },
 ]
 
@@ -107,11 +112,15 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
-watch(() => props.deckId, () => {
-  reviewedCount.value = 0
-  finished.value = false
-  loadBatch()
-}, { immediate: true })
+watch(
+  () => props.deckId,
+  () => {
+    reviewedCount.value = 0
+    finished.value = false
+    loadBatch()
+  },
+  { immediate: true },
+)
 
 function sourceLabel(card: Flashcard): string {
   if (!card.source_filename) return ''
@@ -130,7 +139,7 @@ function sourceLabel(card: Flashcard): string {
       <p v-if="current" class="text-sm text-ink-muted">{{ remaining }} left</p>
     </div>
 
-    <h1 class="mb-6 text-xl font-semibold text-ink">{{ deckName }}</h1>
+    <h1 class="mb-6 font-display text-xl font-semibold text-ink">{{ deckName }}</h1>
 
     <div v-if="loading" class="flex items-center gap-2 py-16 text-ink-muted">
       <AppIcon name="spinner" class="h-5 w-5 animate-spin" /> Loading cards…
@@ -138,16 +147,13 @@ function sourceLabel(card: Flashcard): string {
     <p v-else-if="error" class="py-16 text-center text-danger">{{ error }}</p>
 
     <!-- Session summary -->
-    <div
-      v-else-if="finished"
-      class="card grid place-items-center gap-3 px-6 py-16 text-center"
-    >
+    <div v-else-if="finished" class="card grid place-items-center gap-3 px-6 py-16 text-center">
       <AppIcon name="check" class="h-10 w-10 text-success" />
       <div>
         <p class="text-lg font-semibold text-ink">All caught up!</p>
         <p class="mt-1 text-sm text-ink-muted">
-          You reviewed {{ reviewedCount }} card{{ reviewedCount === 1 ? '' : 's' }}. Nothing
-          else is due right now.
+          You reviewed {{ reviewedCount }} card{{ reviewedCount === 1 ? '' : 's' }}. Nothing else is
+          due right now.
         </p>
       </div>
       <button type="button" class="btn-ghost mt-2 px-4 py-2 text-sm" @click="emit('back')">
@@ -169,10 +175,7 @@ function sourceLabel(card: Flashcard): string {
           <p class="text-lg text-ink" :class="flipped ? 'text-ink-soft' : 'font-medium'">
             {{ flipped ? current.back : current.front }}
           </p>
-          <p
-            v-if="flipped && current.source_filename"
-            class="mt-4 text-xs text-ink-faint"
-          >
+          <p v-if="flipped && current.source_filename" class="mt-4 text-xs text-ink-faint">
             <AppIcon name="document" class="mr-1 inline h-3.5 w-3.5" />
             {{ sourceLabel(current) }}
           </p>

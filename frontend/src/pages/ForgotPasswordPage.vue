@@ -54,8 +54,8 @@ async function onSubmit() {
       <h2 class="mt-5 text-base font-semibold text-ink">Check your email</h2>
       <p class="mx-auto mt-2 max-w-sm text-sm text-ink-muted">
         If an account exists for
-        <span class="font-medium text-ink-soft">{{ email.trim() }}</span>, we've sent a link to
-        reset your password. The link expires soon, so use it promptly.
+        <span class="font-medium text-ink-soft">{{ email.trim() }}</span
+        >, we've sent a link to reset your password. The link expires soon, so use it promptly.
       </p>
     </div>
 
@@ -87,7 +87,7 @@ async function onSubmit() {
       Remembered it?
       <RouterLink
         to="/login"
-        class="font-medium text-accent-soft transition-colors hover:text-accent-ink"
+        class="font-medium text-accent-ink transition-colors hover:text-accent"
       >
         Back to sign in
       </RouterLink>

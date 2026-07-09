@@ -13,11 +13,7 @@ import { ref, watch, computed } from 'vue'
 import { studyApi } from '@/api/services'
 import { ApiError } from '@/api/client'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import type {
-  QuizAttemptStart,
-  QuizAttemptResult,
-  AnswerSubmission,
-} from '@/types'
+import type { QuizAttemptStart, QuizAttemptResult, AnswerSubmission } from '@/types'
 
 const props = defineProps<{ quizId: number; title: string }>()
 const emit = defineEmits<{ back: [] }>()
@@ -29,9 +25,7 @@ const loading = ref(false)
 const submitting = ref(false)
 const error = ref('')
 
-const scorePct = computed(() =>
-  result.value ? Math.round(result.value.score * 100) : 0,
-)
+const scorePct = computed(() => (result.value ? Math.round(result.value.score * 100) : 0))
 
 async function begin() {
   loading.value = true
@@ -66,11 +60,7 @@ async function submit() {
       question_id: q.id,
       answer: answers.value[q.id] ?? '',
     }))
-    result.value = await studyApi.submitAttempt(
-      props.quizId,
-      attempt.value.attempt_id,
-      payload,
-    )
+    result.value = await studyApi.submitAttempt(props.quizId, attempt.value.attempt_id, payload)
   } catch {
     error.value = 'Could not submit your answers. Please try again.'
   } finally {
@@ -90,7 +80,7 @@ function sourceLabel(filename: string | null, page: number | null): string {
       <AppIcon name="arrow-left" class="h-4 w-4" /> Back to quizzes
     </button>
 
-    <h1 class="mb-4 text-2xl font-semibold text-ink">{{ title }}</h1>
+    <h1 class="mb-4 font-display text-2xl font-semibold text-ink">{{ title }}</h1>
 
     <div v-if="loading" class="flex items-center gap-2 py-16 text-ink-muted">
       <AppIcon name="spinner" class="h-5 w-5 animate-spin" /> Preparing quiz…
@@ -149,11 +139,7 @@ function sourceLabel(filename: string | null, page: number | null): string {
 
     <!-- Taking -->
     <div v-else-if="attempt" class="space-y-5">
-      <div
-        v-for="(q, i) in attempt.questions"
-        :key="q.id"
-        class="card p-5"
-      >
+      <div v-for="(q, i) in attempt.questions" :key="q.id" class="card p-5">
         <p class="mb-3 font-medium text-ink">{{ i + 1 }}. {{ q.question }}</p>
 
         <div v-if="q.type === 'mcq' && q.options" class="space-y-2">

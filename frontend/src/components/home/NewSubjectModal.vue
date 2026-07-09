@@ -57,9 +57,7 @@ function onSlugInput(value: string) {
 }
 
 const nameError = computed(() =>
-  name.value.trim().length > NAME_MAX
-    ? `Name must be ${NAME_MAX} characters or fewer.`
-    : '',
+  name.value.trim().length > NAME_MAX ? `Name must be ${NAME_MAX} characters or fewer.` : '',
 )
 const slugError = computed(() => {
   const v = slug.value.trim()
@@ -69,9 +67,7 @@ const slugError = computed(() => {
   return ''
 })
 const descriptionError = computed(() =>
-  description.value.length > DESC_MAX
-    ? `Description must be ${DESC_MAX} characters or fewer.`
-    : '',
+  description.value.length > DESC_MAX ? `Description must be ${DESC_MAX} characters or fewer.` : '',
 )
 const hasFieldErrors = computed(
   () => !!nameError.value || !!slugError.value || !!descriptionError.value,
@@ -100,9 +96,7 @@ async function onSubmit() {
   } catch (e) {
     if (e instanceof ApiError) {
       error.value =
-        e.status === 422
-          ? 'Please check the space name and slug, then try again.'
-          : e.message
+        e.status === 422 ? 'Please check the space name and slug, then try again.' : e.message
     } else {
       error.value = e instanceof Error ? e.message : 'Failed to create space.'
     }
@@ -157,13 +151,13 @@ async function onSubmit() {
         <input v-model="isGlobal" type="checkbox" class="sr-only" />
         <span
           class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
-          :class="isGlobal ? 'border-accent accent-gradient text-white' : 'border-line bg-surface'"
+          :class="isGlobal ? 'border-accent bg-accent text-[#fff8f0]' : 'border-line bg-surface'"
         >
           <AppIcon v-if="isGlobal" name="check" class="h-3.5 w-3.5" />
         </span>
         <span class="min-w-0">
           <span class="flex items-center gap-1.5 text-sm font-medium text-ink">
-            <AppIcon name="globe" class="h-4 w-4 text-accent-soft" />
+            <AppIcon name="globe" class="h-4 w-4 text-accent-ink" />
             Publish to the community
           </span>
           <span class="mt-0.5 block text-xs text-ink-muted">

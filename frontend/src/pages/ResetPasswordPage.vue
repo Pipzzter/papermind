@@ -113,7 +113,10 @@ async function onSubmit() {
         Password reset links can only be used once and expire after a short time. Request a fresh
         one to continue.
       </p>
-      <RouterLink to="/forgot-password" class="btn-primary mt-6 w-full justify-center py-2.5 text-sm">
+      <RouterLink
+        to="/forgot-password"
+        class="btn-primary mt-6 w-full justify-center py-2.5 text-sm"
+      >
         <AppIcon name="mail" class="h-4 w-4" />
         Request a new link
       </RouterLink>
@@ -159,7 +162,7 @@ async function onSubmit() {
       Back to
       <RouterLink
         to="/login"
-        class="font-medium text-accent-soft transition-colors hover:text-accent-ink"
+        class="font-medium text-accent-ink transition-colors hover:text-accent"
       >
         sign in
       </RouterLink>

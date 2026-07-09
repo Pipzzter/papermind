@@ -101,7 +101,7 @@ async function onSubmit() {
 <template>
   <AuthShell
     title="Choose your username"
-    subtitle="Pick a handle for your space URLs. You can change it later in your profile."
+    subtitle="Your handle powers your public profile and space URLs (like /u/you). You can change it later."
   >
     <form class="space-y-4" @submit.prevent="onSubmit">
       <AlertBanner v-if="serverError" :message="serverError" />

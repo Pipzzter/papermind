@@ -45,8 +45,7 @@ async function onSave() {
     if (description.value.trim() !== (props.subject.description ?? ''))
       body.description = description.value.trim()
     // Include visibility only when it actually changed (any owner may publish).
-    if (isGlobal.value !== props.subject.is_global)
-      body.is_global = isGlobal.value
+    if (isGlobal.value !== props.subject.is_global) body.is_global = isGlobal.value
 
     if (Object.keys(body).length === 0) {
       emit('close') // nothing changed
@@ -100,13 +99,13 @@ async function onSave() {
         <input v-model="isGlobal" type="checkbox" class="sr-only" :disabled="saving" />
         <span
           class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
-          :class="isGlobal ? 'border-accent accent-gradient text-white' : 'border-line bg-surface'"
+          :class="isGlobal ? 'border-accent bg-accent text-[#fff8f0]' : 'border-line bg-surface'"
         >
           <AppIcon v-if="isGlobal" name="check" class="h-3.5 w-3.5" />
         </span>
         <span class="min-w-0">
           <span class="flex items-center gap-1.5 text-sm font-medium text-ink">
-            <AppIcon name="globe" class="h-4 w-4 text-accent-soft" />
+            <AppIcon name="globe" class="h-4 w-4 text-accent-ink" />
             Public to everyone
           </span>
           <span class="mt-0.5 block text-xs text-ink-muted">
@@ -143,10 +142,20 @@ async function onSave() {
     </div>
 
     <template #footer>
-      <button type="button" class="btn-ghost px-4 py-2.5 text-sm" :disabled="saving" @click="emit('close')">
+      <button
+        type="button"
+        class="btn-ghost px-4 py-2.5 text-sm"
+        :disabled="saving"
+        @click="emit('close')"
+      >
         Cancel
       </button>
-      <button type="button" class="btn-primary px-4 py-2.5 text-sm" :disabled="saving" @click="onSave">
+      <button
+        type="button"
+        class="btn-primary px-4 py-2.5 text-sm"
+        :disabled="saving"
+        @click="onSave"
+      >
         <AppIcon v-if="saving" name="spinner" class="h-4 w-4 animate-spin" />
         <span>{{ saving ? 'Saving…' : 'Save changes' }}</span>
       </button>

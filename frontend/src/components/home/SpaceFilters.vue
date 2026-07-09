@@ -81,7 +81,7 @@ function clearFilters() {
           type="search"
           aria-label="Search spaces by name or description"
           placeholder="Search spaces…"
-          class="w-full rounded-xl2 border border-line bg-surface-soft py-2.5 pl-9 pr-9 text-sm text-ink shadow-soft transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none"
+          class="w-full rounded-xl2 border border-line bg-surface-soft py-2.5 pl-9 pr-9 text-sm text-ink shadow-soft transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
         />
         <button
           v-if="search"
@@ -99,7 +99,7 @@ function clearFilters() {
         <select
           v-model="sort"
           aria-label="Sort spaces"
-          class="rounded-xl2 border border-line bg-surface-soft py-2.5 pl-3 pr-8 text-sm text-ink shadow-soft transition-colors hover:border-line-strong focus:border-accent focus:outline-none"
+          class="rounded-xl2 border border-line bg-surface-soft py-2.5 pl-3 pr-8 text-sm text-ink shadow-soft transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
         >
           <option v-for="opt in sortOptions" :key="opt.value" :value="opt.value">
             {{ opt.label }}

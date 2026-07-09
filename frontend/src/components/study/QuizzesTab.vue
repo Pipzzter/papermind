@@ -43,8 +43,7 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
     })
     showModal.value = false
   } catch (e) {
-    modalError.value =
-      e instanceof ApiError ? e.message : 'Could not start generation.'
+    modalError.value = e instanceof ApiError ? e.message : 'Could not start generation.'
   } finally {
     submitting.value = false
   }
@@ -85,9 +84,7 @@ const mixes: { value: QuestionMix; label: string }[] = [
 
   <div v-else>
     <div class="mb-4 flex items-center justify-between">
-      <p class="text-sm text-ink-muted">
-        Practice quizzes with instant grading and explanations.
-      </p>
+      <p class="text-sm text-ink-muted">Practice quizzes with instant grading and explanations.</p>
       <button type="button" class="btn-primary px-4 py-2 text-sm" @click="showModal = true">
         <AppIcon name="sparkles" class="h-4 w-4" /> Generate quiz
       </button>
@@ -97,12 +94,12 @@ const mixes: { value: QuestionMix; label: string }[] = [
       v-if="quizzes.length === 0"
       class="card grid place-items-center gap-3 px-6 py-16 text-center"
     >
-      <AppIcon name="quiz" class="h-10 w-10 text-ink-faint" />
+      <span class="grid h-14 w-14 place-items-center rounded-2xl bg-accent/12 text-accent-ink">
+        <AppIcon name="quiz" class="h-7 w-7" />
+      </span>
       <div>
-        <p class="font-medium text-ink">No quizzes yet</p>
-        <p class="mt-1 text-sm text-ink-muted">
-          Generate a quiz to test yourself on this space.
-        </p>
+        <p class="font-display text-lg font-semibold text-ink">No quizzes yet</p>
+        <p class="mt-1 text-sm text-ink-muted">Generate a quiz to test yourself on this space.</p>
       </div>
       <button type="button" class="btn-primary mt-2 px-4 py-2 text-sm" @click="showModal = true">
         <AppIcon name="sparkles" class="h-4 w-4" /> Generate your first quiz
@@ -110,13 +107,9 @@ const mixes: { value: QuestionMix; label: string }[] = [
     </div>
 
     <ul v-else class="space-y-2.5">
-      <li
-        v-for="q in quizzes"
-        :key="q.id"
-        class="card flex items-center justify-between gap-4 p-4"
-      >
+      <li v-for="q in quizzes" :key="q.id" class="card flex items-center justify-between gap-4 p-4">
         <div class="flex min-w-0 items-center gap-3">
-          <AppIcon name="quiz" class="h-5 w-5 shrink-0 text-accent-soft" />
+          <AppIcon name="quiz" class="h-5 w-5 shrink-0 text-accent-ink" />
           <div class="min-w-0">
             <p class="truncate font-medium text-ink">{{ q.title }}</p>
             <p class="text-xs text-ink-muted">
@@ -187,7 +180,7 @@ const mixes: { value: QuestionMix; label: string }[] = [
               class="rounded-xl border px-3 py-1.5 text-sm font-medium transition-colors"
               :class="
                 questionMix === m.value
-                  ? 'border-accent/40 bg-accent/10 text-accent-soft'
+                  ? 'border-accent/40 bg-accent/10 text-accent-ink'
                   : 'border-line bg-surface-soft text-ink-muted hover:text-ink'
               "
               @click="questionMix = m.value"

@@ -41,7 +41,7 @@ const openTo = computed(() =>
 
 <template>
   <article
-    class="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-soft transition-colors hover:border-accent/45"
+    class="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-soft transition duration-150 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-elevated motion-reduce:transition-none motion-reduce:hover:translate-y-0"
   >
     <!-- Stretched link: makes the whole card open the space. Sits above the
          static content but below the action layer (z-2). -->
@@ -52,9 +52,7 @@ const openTo = computed(() =>
     />
 
     <div class="flex items-start justify-between gap-3">
-      <span
-        class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface-strong text-accent-soft transition-colors group-hover:border-accent/40"
-      >
+      <span class="grid h-11 w-11 place-items-center rounded-xl bg-accent/12 text-accent-ink">
         <AppIcon name="book" class="h-5 w-5" />
       </span>
       <span
@@ -77,12 +75,14 @@ const openTo = computed(() =>
 
     <!-- Title + "open" affordance (arrow slides in on hover). -->
     <div class="mt-4 flex items-center gap-1.5">
-      <h3 class="min-w-0 truncate font-semibold text-ink transition-colors group-hover:text-accent-ink">
+      <h3
+        class="min-w-0 truncate font-display font-semibold text-ink transition-colors group-hover:text-accent-ink"
+      >
         {{ subject.name }}
       </h3>
       <AppIcon
         name="arrow-right"
-        class="h-4 w-4 shrink-0 -translate-x-1 text-accent-soft opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100"
+        class="h-4 w-4 shrink-0 -translate-x-1 text-accent-ink opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100"
       />
     </div>
     <p v-if="subject.description" class="mt-2 line-clamp-2 text-sm text-ink-muted">
@@ -102,10 +102,7 @@ const openTo = computed(() =>
 
     <!-- Section-specific action(s). Layered above the stretched link (z-2) and
          stops click propagation so pressing a button never opens the space. -->
-    <div
-      class="relative z-[2] mt-5 flex items-center gap-2 border-t border-line pt-4"
-      @click.stop
-    >
+    <div class="relative z-[2] mt-5 flex items-center gap-2 border-t border-line pt-4" @click.stop>
       <slot name="actions" />
     </div>
   </article>

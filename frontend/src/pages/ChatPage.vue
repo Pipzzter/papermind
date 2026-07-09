@@ -23,9 +23,11 @@ import { useChatStore } from '@/stores/chat'
 import { useToast } from '@/composables/useToast'
 import type { DocumentInfo, SourceReference } from '@/types'
 import type { SelectionContext } from '@/components/chat/SubjectTree.vue'
-import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import UserMenu from '@/components/layout/UserMenu.vue'
+// v3 (S5): the chat page mounts the GLOBAL header in `compact` mode as its own
+// top row (DefaultLayout keeps /chat bare), replacing the bespoke bar — so the
+// nav links / ThemeToggle / UserMenu are reachable from chat (the dead-end fix).
+import AppHeader from '@/components/layout/AppHeader.vue'
 import ConversationSidebar from '@/components/chat/ConversationSidebar.vue'
 import MaterialsPanel from '@/components/chat/MaterialsPanel.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
@@ -96,6 +98,17 @@ const contextLabel = computed(
   () => contextFolder.value?.name ?? contextSubject.value?.name ?? null,
 )
 const activeFolderName = computed(() => contextFolder.value?.name ?? null)
+/**
+ * v3 (S5): the breadcrumb Space name links to the canonical Space page
+ * `/space/{owner}/{slug}` (Session 4's route — a string link that 404s
+ * gracefully until it merges). Null when the owner has no handle, so it renders
+ * as plain text instead of a dead link.
+ */
+const spaceLink = computed(() =>
+  contextSubject.value?.owner_username
+    ? `/space/${contextSubject.value.owner_username}/${contextSubject.value.slug}`
+    : null,
+)
 /** Page context passed to the composer for "ask about this page" mode. */
 const pageContext = computed(() =>
   viewingDocument.value
@@ -139,8 +152,29 @@ onMounted(async () => {
       (s) => s.owner_username === owner && s.slug === slug,
     )
     if (match) {
-      selectedContext.value = { subjectId: match.id, folderId: null }
-      materials.ensureMaterials(match.id)
+      // v3 (S5): the Home dashboard deep-links a specific recent conversation as
+      // `/chat/:owner/:slug?c=<id>`. When present, open THAT conversation instead
+      // of restoring the Space's last one (the openingConversation guard stops the
+      // subject-change watch from also restoring — same pattern as the sidebar).
+      const convParam = Number(route.query.c)
+      const openConvId = Number.isFinite(convParam) && convParam > 0 ? convParam : null
+      if (openConvId !== null) {
+        openingConversation.value = true
+        selectedContext.value = { subjectId: match.id, folderId: null }
+        materials.ensureMaterials(match.id)
+        try {
+          await chat.openConversation(match.id, openConvId)
+          chatPanelRef.value?.scrollToBottom()
+        } catch {
+          // The conversation may be gone — fall back to the Space's last one.
+          await chat.restoreLastConversation(match.id).catch(() => {})
+        } finally {
+          openingConversation.value = false
+        }
+      } else {
+        selectedContext.value = { subjectId: match.id, folderId: null }
+        materials.ensureMaterials(match.id)
+      }
     } else {
       spaceNotFound.value = true
       toast.error('Space not found.')
@@ -423,45 +457,55 @@ function onCitationClick(source: SourceReference) {
 
 <template>
   <div class="flex h-screen flex-col text-ink">
-    <!-- ===================== Top bar ===================== -->
-    <header
-      class="z-20 flex shrink-0 items-center gap-3 border-b border-line bg-canvas-soft/80 px-4 py-2.5 backdrop-blur-xl sm:gap-4"
-    >
-      <RouterLink
-        to="/"
-        class="shrink-0 rounded-lg transition-opacity hover:opacity-90 focus-visible:opacity-90"
-        aria-label="PaperMind home"
-      >
-        <BrandMark size="sm" />
-      </RouterLink>
-
-      <span class="h-6 w-px bg-line" aria-hidden="true" />
-
-      <!-- Active context (Space or Space › Folder) -->
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <template v-if="contextSubject">
-          <span
-            class="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent/10 px-3 py-1.5 text-sm"
-          >
-            <AppIcon
-              :name="contextFolder ? 'folder-open' : 'book'"
-              class="h-4 w-4 shrink-0 text-accent-soft"
-            />
-            <span class="min-w-0 truncate font-medium text-ink">
-              {{ contextSubject.name }}
+    <!-- ===================== Global header (compact) =====================
+         The shell's AppHeader replaces chat's old bespoke bar: it carries the
+         Home/Library/Chat/Study nav, ThemeToggle and UserMenu (identity/logout
+         reachable without the logo-only escape), plus the space-context
+         breadcrumb in its #context slot. It sits as a shrink-0 row above the
+         full-height 3-pane body, so the header + body fill the viewport with no
+         double scrollbars. -->
+    <AppHeader compact>
+      <template #context>
+        <div class="flex min-w-0 items-center gap-2">
+          <span class="hidden h-6 w-px shrink-0 bg-line sm:block" aria-hidden="true" />
+          <template v-if="contextSubject">
+            <!-- Space name -> the canonical Space page (Session 4's route). -->
+            <RouterLink
+              v-if="spaceLink"
+              :to="spaceLink"
+              class="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent/10 px-3 py-1.5 text-sm transition-colors hover:border-accent/50 hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+              :title="`Open the ${contextSubject.name} space`"
+            >
+              <AppIcon
+                :name="contextFolder ? 'folder-open' : 'book'"
+                class="h-4 w-4 shrink-0 text-accent-soft"
+              />
+              <span class="min-w-0 truncate font-medium text-ink">{{ contextSubject.name }}</span>
+              <template v-if="contextFolder">
+                <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                <span class="min-w-0 truncate text-ink-soft">{{ contextFolder.name }}</span>
+              </template>
+            </RouterLink>
+            <!-- Fallback when the owner has no handle: plain (unlinked) chip. -->
+            <span
+              v-else
+              class="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent/10 px-3 py-1.5 text-sm"
+            >
+              <AppIcon
+                :name="contextFolder ? 'folder-open' : 'book'"
+                class="h-4 w-4 shrink-0 text-accent-soft"
+              />
+              <span class="min-w-0 truncate font-medium text-ink">{{ contextSubject.name }}</span>
+              <template v-if="contextFolder">
+                <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                <span class="min-w-0 truncate text-ink-soft">{{ contextFolder.name }}</span>
+              </template>
             </span>
-            <template v-if="contextFolder">
-              <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-              <span class="min-w-0 truncate text-ink-soft">{{ contextFolder.name }}</span>
-            </template>
-          </span>
-        </template>
-        <span v-else class="text-sm text-ink-muted">No Space selected</span>
-      </div>
-
-      <!-- Account menu — keeps identity/logout/settings reachable from chat. -->
-      <UserMenu />
-    </header>
+          </template>
+          <span v-else class="text-sm text-ink-muted">No Space selected</span>
+        </div>
+      </template>
+    </AppHeader>
 
     <!-- "Space not found" notice for an unknown deep link. -->
     <div

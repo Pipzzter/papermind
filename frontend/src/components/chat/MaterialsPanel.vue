@@ -44,6 +44,17 @@ const materials = useMaterialsStore()
 /** Whether a Space is active, so the "Add material" CTA has a target. */
 const canAdd = computed(() => props.activeSubject !== null)
 
+/**
+ * v3 (S5): the breadcrumb Space name links to the canonical Space page
+ * `/space/{owner}/{slug}` (Session 4's route — a string link that 404s
+ * gracefully until it merges). Null when the owner has no handle -> plain text.
+ */
+const spaceLink = computed(() =>
+  props.activeSubject?.owner_username
+    ? `/space/${props.activeSubject.owner_username}/${props.activeSubject.slug}`
+    : null,
+)
+
 function onAddMaterial() {
   if (!props.activeSubject) return
   emit('upload-into', {
@@ -68,7 +79,16 @@ function onSwitchSpace(event: Event) {
         <div class="flex min-w-0 items-center gap-1.5 text-sm">
           <AppIcon name="layers" class="h-4 w-4 shrink-0 text-accent-soft" />
           <template v-if="activeSubject">
-            <span class="min-w-0 truncate font-semibold text-ink">{{ activeSubject.name }}</span>
+            <!-- Space name -> canonical Space page (Session 4's route). -->
+            <RouterLink
+              v-if="spaceLink"
+              :to="spaceLink"
+              class="min-w-0 truncate rounded font-semibold text-ink transition-colors hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+              :title="`Open the ${activeSubject.name} space`"
+            >
+              {{ activeSubject.name }}
+            </RouterLink>
+            <span v-else class="min-w-0 truncate font-semibold text-ink">{{ activeSubject.name }}</span>
             <template v-if="activeFolderName">
               <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
               <span class="min-w-0 truncate text-ink-soft">{{ activeFolderName }}</span>

@@ -7,6 +7,7 @@
  */
 import { computed, ref, nextTick, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import UserChip from '@/components/ui/UserChip.vue'
 import DocumentStatusChip from './DocumentStatusChip.vue'
 import type { TreeFolderNode, TreeContext } from './materialTree'
 
@@ -340,6 +341,14 @@ function onDocRowDrop(e: DragEvent) {
               <span class="text-xs text-ink-faint">
                 {{ doc.total_pages }} page{{ doc.total_pages === 1 ? '' : 's' }}
               </span>
+            </span>
+            <!-- v3 (S5): uploader attribution chip (D5) — who added this. -->
+            <span
+              v-if="doc.uploaded_by !== undefined"
+              class="mt-0.5 flex min-w-0"
+              title="Added by"
+            >
+              <UserChip :user="doc.uploaded_by" size="xs" :link="false" />
             </span>
           </span>
         </button>

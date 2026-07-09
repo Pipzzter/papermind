@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -16,10 +17,18 @@ from sqlalchemy.sql import func
 
 class Subject(Base):
     __tablename__ = "subjects"
+    # Slugs are unique PER OWNER, not globally: two different users may each
+    # create a space with slug "biology". The composite constraint enforces this
+    # (paired with the app-level per-owner collision check in create_subject);
+    # ``slug`` keeps a plain (non-unique) index for lookup. See the
+    # ``add_user_username_per_owner_subject_slug`` migration.
+    __table_args__ = (
+        UniqueConstraint("owner_id", "slug", name="uq_subjects_owner_slug"),
+    )
 
     id: int = Column(Integer, primary_key=True, index=True)
     name: str = Column(String(255), nullable=False)
-    slug: str = Column(String(255), unique=True, nullable=False, index=True)
+    slug: str = Column(String(255), nullable=False, index=True)
     description: str = Column(Text, nullable=True)
     owner_id: int = Column(
         Integer,

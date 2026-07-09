@@ -15,6 +15,16 @@ class User(Base):
     # user cleanly rather than passing ``None`` to ``verify_password``.
     hashed_password: str | None = Column(String(255), nullable=True)
     full_name: str = Column(String(255), nullable=True)
+    # URL handle chosen by the user, used to scope space URLs
+    # (``/chat/<username>/<space-slug>``). Unique + URL-safe (2..30 chars,
+    # lowercase letters/digits/hyphens, no leading/trailing hyphen — see
+    # ``services/username.validate_username``). Nullable because a user can exist
+    # before picking one (password users pick at registration; Google/legacy
+    # users are gated to a "choose your username" page app-side). Multiple NULLs
+    # coexist under a unique index in Postgres.
+    username: str | None = Column(
+        String(30), unique=True, nullable=True, index=True
+    )
     # Google Identity Services "sub" claim, set when a user signs in with Google
     # (Session 1). Unique so one Google account maps to exactly one user;
     # nullable because password-only users never set it (multiple NULLs are

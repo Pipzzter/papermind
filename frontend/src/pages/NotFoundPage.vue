@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * Themed 404 page for unknown URLs (previously rendered blank). Kept simple:
- * brand mark, a clear message and a way back home / into the app.
+ * Themed 404 page for unknown URLs (also used for unknown profiles/spaces).
+ * On-brand (Paper & Ink): brand mark, a big Playfair "404", a clear message,
+ * and two ways back into the app — Home and Library (PRODUCT §4.14).
  */
 import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -14,12 +15,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
         <BrandMark size="md" />
       </div>
 
-      <p
-        class="mt-8 bg-gradient-to-br from-ink to-accent-ink bg-clip-text text-6xl font-extrabold tracking-tight text-transparent"
-      >
-        404
-      </p>
-      <h1 class="mt-3 text-2xl font-bold tracking-tight text-ink">Page not found</h1>
+      <p class="pm-warm mt-8 font-display text-7xl font-bold leading-none tracking-tight">404</p>
+      <h1 class="mt-4 font-display text-2xl font-bold tracking-tight text-ink">Page not found</h1>
       <p class="mx-auto mt-3 max-w-sm text-sm leading-relaxed text-ink-soft">
         The page you're looking for doesn't exist or may have moved. Let's get you back on track.
       </p>
@@ -29,11 +26,26 @@ import AppIcon from '@/components/ui/AppIcon.vue'
           <AppIcon name="home" class="h-4 w-4" />
           Back home
         </RouterLink>
-        <RouterLink to="/chat" class="btn-ghost px-5 py-2.5 text-sm">
-          <AppIcon name="chat" class="h-4 w-4" />
-          Start chatting
+        <RouterLink to="/library" class="btn-outline px-5 py-2.5 text-sm">
+          <AppIcon name="layers" class="h-4 w-4" />
+          Go to library
         </RouterLink>
       </div>
     </section>
   </div>
 </template>
+
+<style scoped>
+/* Warm accent "404" (coral clip) — scoped so the §12 sweep stays zero. */
+.pm-warm {
+  background: linear-gradient(
+    120deg,
+    var(--color-ink) 0%,
+    var(--color-accent-ink) 60%,
+    var(--color-accent) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+</style>

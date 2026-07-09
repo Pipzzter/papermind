@@ -16,12 +16,14 @@ from app.core.config import get_settings
 from app.db.session import get_session
 from app.models.document import Document, FileType, IngestionStatus
 from app.models.folder import Folder
+from app.models.user import User
 from app.schemas.document import (
     DocumentListResponse,
     DocumentMoveRequest,
     DocumentResponse,
     IngestionStatusResponse,
 )
+from app.schemas.user import UserRef
 from app.services.access import (
     ensure_can_set_global,
     require_document_access,
@@ -31,6 +33,7 @@ from app.services.access import (
     require_user_gemini_key,
     visible_document_ids,
 )
+from app.services.activity import record_activity
 from app.services.ingestion.pdf_renderer import PdfRenderer
 from app.services.ingestion.pipeline import (
     count_document_chunks,
@@ -68,6 +71,30 @@ _UNSUPPORTED_TYPE_DETAIL = (
 _PDF_MAGIC = b"%PDF-"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _document_response(doc: Document, uploader: User | None) -> DocumentResponse:
+    """Build a DocumentResponse, attaching the uploader as a UserRef (C4).
+
+    ``uploader`` is the user joined from ``documents.owner_id`` (which IS the
+    uploader — DECISIONS D5); ``None`` when the owner row was deleted, so the UI
+    renders "Unknown".
+    """
+    data = DocumentResponse.model_validate(doc)
+    data.uploaded_by = UserRef.model_validate(uploader) if uploader is not None else None
+    return data
+
+
+async def _document_response_with_owner(
+    session: AsyncSession, doc: Document
+) -> DocumentResponse:
+    """DocumentResponse for a single doc, loading its uploader for ``uploaded_by``."""
+    uploader: User | None = None
+    if doc.owner_id is not None:
+        uploader = (
+            await session.execute(select(User).where(User.id == doc.owner_id))
+        ).scalar_one_or_none()
+    return _document_response(doc, uploader)
 
 
 def _magic_ok(ext: str, header: bytes) -> bool:
@@ -225,21 +252,25 @@ async def list_documents(
     """
     subject = await require_subject_access(session, subject_id=subject_id, user=user)
 
+    # Single joined query: each document + its uploader (owner_id -> users), so
+    # ``uploaded_by`` is populated without an N+1 (CONTRACTS C4). Outer join keeps
+    # a document whose owner was deleted (uploader -> None -> "Unknown").
     result = await session.execute(
-        select(Document)
+        select(Document, User)
+        .outerjoin(User, User.id == Document.owner_id)
         .where(Document.subject_id == subject_id)
         .order_by(Document.uploaded_at.desc())
     )
-    docs = result.scalars().all()
+    rows = result.all()
 
     # None => no restriction (owner/member); a list => only those ids are visible.
     allowed = await visible_document_ids(session, subject, user.id)
     if allowed is not None:
         allowed_set = set(allowed)
-        docs = [d for d in docs if d.id in allowed_set]
+        rows = [(doc, uploader) for doc, uploader in rows if doc.id in allowed_set]
 
     return DocumentListResponse(
-        documents=[DocumentResponse.model_validate(d) for d in docs]
+        documents=[_document_response(doc, uploader) for doc, uploader in rows]
     )
 
 
@@ -359,7 +390,20 @@ async def upload_document(
             detail="Ingestion service unavailable; please retry the upload",
         )
 
-    return DocumentResponse.model_validate(document)
+    # Record the upload only on true success (after the row is committed AND the
+    # ingestion job is enqueued), so a rolled-back upload leaves no event (C5).
+    # Best-effort: a recording failure never fails the already-accepted upload.
+    await record_activity(
+        session,
+        subject_id=subject_id,
+        actor_user_id=user.id,
+        event_type="document_uploaded",
+        payload={"document_id": document.id, "filename": document.filename},
+    )
+    await session.commit()
+
+    # The uploader is the current user (owner_id == user.id was set above).
+    return _document_response(document, user)
 
 
 @router.patch("/documents/{document_id}", response_model=DocumentResponse)
@@ -385,7 +429,7 @@ async def move_document(
     await session.commit()
     await session.refresh(document)
 
-    return DocumentResponse.model_validate(document)
+    return await _document_response_with_owner(session, document)
 
 
 @router.get(
@@ -468,7 +512,7 @@ async def reingest_document(
             detail="Ingestion service unavailable; please retry",
         )
 
-    return DocumentResponse.model_validate(document)
+    return await _document_response_with_owner(session, document)
 
 
 async def _require_document_owner_or_admin(
@@ -576,10 +620,23 @@ async def delete_document(
     """Delete a document and all its chunks. Owner only."""
     document = await require_document_owner(session, document_id, user)
 
+    # Capture the fields the activity event needs BEFORE the row is deleted.
+    filename = document.filename
+    subject_id = document.subject_id
+
     # Delete file from disk
     file_path = Path(document.file_path)
     if file_path.exists():
         file_path.unlink()
 
     await session.delete(document)
+    # Record before commit so the event joins the same transaction as the delete
+    # (best-effort; never fails the mutation — C5).
+    await record_activity(
+        session,
+        subject_id=subject_id,
+        actor_user_id=user.id,
+        event_type="document_deleted",
+        payload={"filename": filename},
+    )
     await session.commit()

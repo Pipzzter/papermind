@@ -33,7 +33,9 @@ MAX_USERNAME_LEN = 30
 USERNAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]")
 
 # Reserved handles: top-level route names + a few generic terms. Kept lowercase
-# so the check runs against the already-normalized candidate.
+# so the check runs against the already-normalized candidate. ``u``/``space``/
+# ``join`` are v3 URL namespaces (``/u/:username``, ``/space/:owner/...``,
+# ``/join/:token``) — reserved so a handle can never shadow a route (DECISIONS D4).
 RESERVED_USERNAMES = frozenset(
     {
         "admin",
@@ -47,6 +49,9 @@ RESERVED_USERNAMES = frozenset(
         "settings",
         "me",
         "new",
+        "u",
+        "space",
+        "join",
     }
 )
 
@@ -82,14 +87,17 @@ def validate_username(raw: str) -> str:
     DB session (see :func:`is_username_taken`).
     """
     username = normalize_username(raw)
+    # Reserved-word check runs FIRST so a reserved handle is always reported as
+    # such — even a route namespace that is also format-invalid on its own (e.g.
+    # the single-char "u", below the 2-char minimum) is rejected as "reserved".
+    if username in RESERVED_USERNAMES:
+        raise UsernameError("That username is reserved.", code="reserved")
     if (
         len(username) < MIN_USERNAME_LEN
         or len(username) > MAX_USERNAME_LEN
         or USERNAME_RE.fullmatch(username) is None
     ):
         raise UsernameError(_FORMAT_MESSAGE, code="invalid")
-    if username in RESERVED_USERNAMES:
-        raise UsernameError("That username is reserved.", code="reserved")
     return username
 
 

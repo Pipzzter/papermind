@@ -106,7 +106,7 @@ async function runMutation(subjectId: number, fn: () => Promise<void>) {
     await fn()
   } catch (e) {
     if (e instanceof ApiError && e.status === 403) {
-      mutationError.value = 'You do not have permission to modify this subject.'
+      mutationError.value = 'You do not have permission to modify this space.'
     } else {
       mutationError.value = e instanceof Error ? e.message : 'Operation failed.'
     }
@@ -167,7 +167,7 @@ async function confirmDeleteFolder() {
   } catch (e) {
     folderDeleteError.value =
       e instanceof ApiError && e.status === 403
-        ? 'You do not have permission to modify this subject.'
+        ? 'You do not have permission to modify this space.'
         : e instanceof Error
           ? e.message
           : 'Failed to delete folder.'
@@ -300,7 +300,7 @@ function createRootFolder(subjectId: number) {
     >
       <h3 class="flex min-w-0 items-center gap-2 text-sm font-semibold text-ink">
         <AppIcon name="layers" class="h-4 w-4 shrink-0 text-accent-soft" />
-        <span class="truncate">Your subjects</span>
+        <span class="truncate">Your spaces</span>
       </h3>
       <button
         type="button"
@@ -308,7 +308,7 @@ function createRootFolder(subjectId: number) {
         @click="emit('new-subject')"
       >
         <AppIcon name="plus" class="h-3.5 w-3.5" />
-        New subject
+        New space
       </button>
     </div>
 
@@ -348,7 +348,7 @@ function createRootFolder(subjectId: number) {
         <p class="mt-2 text-sm text-danger">{{ store.subjectsError }}</p>
       </div>
 
-      <!-- Empty: no subjects yet -->
+      <!-- Empty: no spaces yet -->
       <div
         v-else-if="store.subjects.length === 0"
         class="flex flex-col items-center px-6 py-12 text-center"
@@ -358,10 +358,10 @@ function createRootFolder(subjectId: number) {
         >
           <AppIcon name="book" class="h-6 w-6" />
         </span>
-        <p class="mt-3 text-sm text-ink-muted">No subjects yet.</p>
+        <p class="mt-3 text-sm text-ink-muted">No spaces yet.</p>
         <button type="button" class="btn-primary mt-4 px-4 py-2 text-xs" @click="emit('new-subject')">
           <AppIcon name="plus" class="h-3.5 w-3.5" />
-          Create a subject
+          Create a space
         </button>
       </div>
 
@@ -380,7 +380,7 @@ function createRootFolder(subjectId: number) {
             <button
               type="button"
               class="grid h-7 w-5 shrink-0 place-items-center rounded text-ink-faint transition-colors hover:text-ink-soft"
-              :aria-label="isSubjectExpanded(subject.id) ? 'Collapse subject' : 'Expand subject'"
+              :aria-label="isSubjectExpanded(subject.id) ? 'Collapse space' : 'Expand space'"
               :aria-expanded="isSubjectExpanded(subject.id)"
               @click.stop="toggleSubject(subject.id)"
             >
@@ -415,8 +415,8 @@ function createRootFolder(subjectId: number) {
               <button
                 type="button"
                 class="grid h-6 w-6 place-items-center rounded text-ink-faint transition-colors hover:bg-surface-hover hover:text-accent-soft"
-                title="Upload PDF to this subject"
-                aria-label="Upload PDF into this subject"
+                title="Upload PDF to this space"
+                aria-label="Upload PDF into this space"
                 @click.stop="onUploadInto(subject.id, null)"
               >
                 <AppIcon name="upload" class="h-3.5 w-3.5" />
@@ -425,7 +425,7 @@ function createRootFolder(subjectId: number) {
                 type="button"
                 class="grid h-6 w-6 place-items-center rounded text-ink-faint transition-colors hover:bg-surface-hover hover:text-accent-soft"
                 title="New folder"
-                aria-label="Create a folder in this subject"
+                aria-label="Create a folder in this space"
                 @click.stop="
                   isSubjectExpanded(subject.id)
                     ? createRootFolder(subject.id)

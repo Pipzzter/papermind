@@ -55,7 +55,7 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     app_instance = FastAPI(
         title=settings.app_name,
-        version="0.1.0",
+        version="1.2.0",
         docs_url=f"{settings.api_v1_prefix}/docs" if settings.api_v1_prefix else None,
         lifespan=lifespan,
     )

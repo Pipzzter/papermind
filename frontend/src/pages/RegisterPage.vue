@@ -63,8 +63,7 @@ async function onSubmit() {
   confirmError.value = ''
 
   if (!isValidUsername(username.value)) {
-    usernameServerError.value =
-      usernameError(username.value) || 'Please choose a valid username.'
+    usernameServerError.value = usernameError(username.value) || 'Please choose a valid username.'
     return
   }
   if (password.value.length < PASSWORD_MIN) {
@@ -82,12 +81,7 @@ async function onSubmit() {
 
   submitting.value = true
   try {
-    await auth.register(
-      email.value.trim(),
-      password.value,
-      fullName.value,
-      username.value.trim(),
-    )
+    await auth.register(email.value.trim(), password.value, fullName.value, username.value.trim())
     router.replace(redirectTarget())
   } catch (e) {
     if (e instanceof ApiError) {
@@ -133,7 +127,10 @@ function onGoogleError(message: string) {
 </script>
 
 <template>
-  <AuthShell title="Create your account" subtitle="Start studying smarter with PaperMind.">
+  <AuthShell
+    title="Create your account"
+    subtitle="Learn together — create shared spaces with your peers."
+  >
     <form class="space-y-4" @submit.prevent="onSubmit">
       <AlertBanner v-if="error" :message="error" />
 
@@ -196,11 +193,7 @@ function onGoogleError(message: string) {
         type="submit"
         class="btn-primary w-full py-2.5 text-sm"
         :disabled="
-          submitting ||
-          !email.trim() ||
-          !isValidUsername(username) ||
-          !password ||
-          !confirmPassword
+          submitting || !email.trim() || !isValidUsername(username) || !password || !confirmPassword
         "
       >
         <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
@@ -222,7 +215,7 @@ function onGoogleError(message: string) {
       Already have an account?
       <RouterLink
         to="/login"
-        class="font-medium text-accent-soft transition-colors hover:text-accent-ink"
+        class="font-medium text-accent-ink transition-colors hover:text-accent"
       >
         Sign in
       </RouterLink>

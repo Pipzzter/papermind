@@ -98,7 +98,7 @@ function onGoogleError(message: string) {
         <div class="mt-1.5 text-right">
           <RouterLink
             to="/forgot-password"
-            class="text-xs font-medium text-accent-soft transition-colors hover:text-accent-ink"
+            class="text-xs font-medium text-accent-ink transition-colors hover:text-accent"
           >
             Forgot password?
           </RouterLink>
@@ -129,7 +129,7 @@ function onGoogleError(message: string) {
       Don't have an account?
       <RouterLink
         to="/register"
-        class="font-medium text-accent-soft transition-colors hover:text-accent-ink"
+        class="font-medium text-accent-ink transition-colors hover:text-accent"
       >
         Create one
       </RouterLink>

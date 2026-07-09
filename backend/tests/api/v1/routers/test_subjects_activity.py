@@ -48,6 +48,30 @@ async def test_owner_userref_present_on_list_and_public(async_client: AsyncClien
     assert public.json()["subjects"][0]["owner"]["username"] == "owner-ref"
 
 
+async def test_list_includes_subscribed_space(async_client: AsyncClient, db_session):
+    """Regression for the build_subject_responses refactor: a subscribed (non-owned)
+    space still appears in GET /subjects/ with is_subscribed=true, is_owner=false."""
+    owner_token = await _register(async_client, "sub-list-owner@a.com", username="sub-owner")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    created = await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "Pub", "slug": "sublist", "is_global": True},
+        headers=owner_headers,
+    )
+    sid = created.json()["id"]
+
+    member_token = await _register(async_client, "sub-list-member@a.com")
+    member_headers = {"Authorization": f"Bearer {member_token}"}
+    await async_client.post(f"/api/v1/subjects/{sid}/subscribe", headers=member_headers)
+
+    listed = await async_client.get("/api/v1/subjects/", headers=member_headers)
+    by_slug = {s["slug"]: s for s in listed.json()["subjects"]}
+    assert "sublist" in by_slug
+    assert by_slug["sublist"]["is_subscribed"] is True
+    assert by_slug["sublist"]["is_owner"] is False
+    assert by_slug["sublist"]["owner"]["username"] == "sub-owner"
+
+
 # --------------------------------------------------------------------------- #
 # Activity recording + feed access (C5)
 # --------------------------------------------------------------------------- #

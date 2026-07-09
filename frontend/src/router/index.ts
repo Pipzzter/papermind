@@ -48,6 +48,14 @@ const router = createRouter({
       path: '/profile',
       name: 'profile',
       component: () => import('@/pages/ProfilePage.vue'),
+      // v3 (S2): /profile becomes the Account page (path unchanged, DECISIONS D4).
+      meta: { title: 'Account' },
+    },
+    {
+      // v3 (S2): public profile at /u/:username (authed; CONTRACTS C7).
+      path: '/u/:username',
+      name: 'user-profile',
+      component: () => import('@/pages/UserProfilePage.vue'),
       meta: { title: 'Profile' },
     },
     {

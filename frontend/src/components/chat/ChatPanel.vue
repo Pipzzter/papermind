@@ -31,13 +31,17 @@ const props = defineProps<{
   hasContext: boolean
   /** Heading label for the empty state (subject or folder name). */
   contextLabel: string | null
-  /** True while the parent has a folder as the active context. */
-  isFolderContext: boolean
   /**
    * The document page currently open in the viewer, or null. When present the
    * composer targets "ask about this page"; otherwise subject/folder chat.
    */
   pageContext: { filename: string; page: number } | null
+  /**
+   * True when the active Space has finished loading but has ZERO completed
+   * (indexed) documents. Surfaces a helpful "add some" hint instead of letting
+   * the model silently answer "No relevant sources found." (Session 4 edge state.)
+   */
+  noIndexedMaterials?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -47,6 +51,10 @@ const emit = defineEmits<{
   (e: 'cite', source: SourceReference): void
   /** User cleared the page context chip. */
   (e: 'clear-page'): void
+  /** Retry a failed assistant turn — re-send the last user message. */
+  (e: 'retry'): void
+  /** "Add material" pressed from the empty-materials hint. */
+  (e: 'add-material'): void
 }>()
 
 const chat = useChatStore()
@@ -62,7 +70,7 @@ const showThinking = computed(() => chat.streaming && !chat.streamStarted)
 const placeholder = computed(() => {
   if (props.pageContext) return `Ask about page ${props.pageContext.page + 1}…`
   if (props.hasContext) return 'Ask a question about the selected materials…'
-  return 'Select a subject or folder to start chatting.'
+  return 'Select a Space to start chatting.'
 })
 
 /** Render an assistant message's markdown + citations (memoised per call). */
@@ -120,10 +128,32 @@ defineExpose({ scrollToBottom })
         >
           <AppIcon name="layers" class="h-8 w-8" />
         </span>
-        <h2 class="mt-5 text-lg font-semibold text-ink">Select a subject or folder to start</h2>
+        <h2 class="mt-5 text-lg font-semibold text-ink">Select a Space to start</h2>
         <p class="mt-2 max-w-xs text-sm text-ink-muted">
-          Pick a subject or folder on the right to start chatting.
+          Pick a Space (or a folder) from the materials panel to start chatting.
         </p>
+      </div>
+
+      <!-- Space selected but nothing indexed yet: guide the user to add materials
+           instead of letting the model answer "No relevant sources found." -->
+      <div
+        v-else-if="noIndexedMaterials && !pageContext && chat.messages.length === 0"
+        class="flex h-full flex-col items-center justify-center text-center"
+      >
+        <span
+          class="grid h-16 w-16 place-items-center rounded-2xl border border-line bg-surface text-accent shadow-soft"
+        >
+          <AppIcon name="upload" class="h-8 w-8" />
+        </span>
+        <h2 class="mt-5 text-lg font-semibold text-ink">No indexed materials yet</h2>
+        <p class="mt-2 max-w-sm text-sm text-ink-muted">
+          Add some materials to this Space so PaperMind has something to search.
+          Newly uploaded files appear here once they finish processing.
+        </p>
+        <button type="button" class="btn-primary mt-4 px-4 py-2 text-sm" @click="emit('add-material')">
+          <AppIcon name="upload" class="h-4 w-4" />
+          Add material
+        </button>
       </div>
 
       <!-- Context/document selected, no messages -->
@@ -154,6 +184,7 @@ defineExpose({ scrollToBottom })
           :message="msg"
           :rendered-html="msg.role === 'assistant' ? rendered(msg.content, msg.sources) : undefined"
           @cite="(s) => emit('cite', s)"
+          @retry="emit('retry')"
         />
       </template>
 

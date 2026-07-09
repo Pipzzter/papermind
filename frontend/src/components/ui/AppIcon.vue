@@ -56,6 +56,8 @@ type IconName =
   | 'external'
   | 'move'
   | 'clock'
+  | 'copy'
+  | 'panel-left'
 
 withDefaults(defineProps<{ name: IconName }>(), {})
 </script>
@@ -346,6 +348,18 @@ withDefaults(defineProps<{ name: IconName }>(), {})
     <template v-else-if="name === 'clock'">
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.5V12l3 2" />
+    </template>
+
+    <!-- copy: overlapping sheets (copy-to-clipboard) -->
+    <template v-else-if="name === 'copy'">
+      <path d="M9 9.5A1.5 1.5 0 0 1 10.5 8h7A1.5 1.5 0 0 1 19 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 9 18.5z" />
+      <path d="M6 15.5A1.5 1.5 0 0 1 4.5 14V5.5A1.5 1.5 0 0 1 6 4h8A1.5 1.5 0 0 1 15.5 5.5" />
+    </template>
+
+    <!-- panel-left: sidebar toggle (rectangle with a left rail) -->
+    <template v-else-if="name === 'panel-left'">
+      <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" />
+      <path d="M9.5 5v14" />
     </template>
   </svg>
 </template>

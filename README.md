@@ -1,6 +1,6 @@
 # PaperMind
 
-> AI-powered study assistant. Upload your PDFs per subject and chat with them — PaperMind streams answers with precise citations that jump straight to the source page, and turns your material into quizzes, flashcards, and study guides.
+> AI-powered collaborative study assistant. Upload PDFs, Markdown, text and images into shared **Knowledge Spaces** and chat with them — PaperMind streams answers with precise citations that jump straight to the source, and turns your material into quizzes, flashcards, and study guides.
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
@@ -9,27 +9,32 @@
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL%20+%20pgvector-4169E1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
 
-PaperMind turns a pile of PDFs into a searchable, conversational knowledge base. Each PDF page is read as an **image** by Google Gemini (so formulas, tables, diagrams and code are understood — not just plain text), chunked into structured pieces, embedded locally, and stored in PostgreSQL. When you ask a question, a **hybrid retriever** (semantic vectors + keyword search) finds the most relevant chunks and Gemini writes a streaming answer with inline citations you can click to open the exact PDF page.
+PaperMind turns your study materials into a searchable, conversational knowledge base. PDF pages (and standalone images) are read as **images** by Google Gemini — so formulas, tables, diagrams and code are understood, not just plain text — while Markdown and plain-text files are chunked directly; every chunk is embedded via the **Gemini embedding API** and stored in PostgreSQL. When you ask a question, a **hybrid retriever** (semantic vectors + keyword search) finds the most relevant chunks and Gemini writes a streaming answer with inline citations you can click to open the exact source.
+
+Materials live in **Knowledge Spaces** (shared, subscribable collections). Any owner can publish a Space to the community, choosing per document whether each is **Shared** with everyone or kept **Only me** — and that visibility is enforced everywhere, including retrieval. Sign in with email/password or **Google**.
 
 ---
 
 ## Features
 
-- **Streaming per-subject RAG chat** — pick a subject and ask questions; answers **stream token-by-token** (Server-Sent Events) and are grounded strictly in that subject's uploaded materials, with a persistent conversation history sidebar (rename / delete).
-- **Inline citations with page jump** — answers include clickable `[1]`, `[2]` citations; clicking one opens the source PDF at the exact page right beside the chat. The full PDF is viewable and downloadable.
+- **Knowledge Spaces** — materials live in **Spaces** (shared, subscribable collections). Browse **your spaces** and **community spaces** with search, sort, and visibility/membership/has-docs filters; clickable cards open a Space; create a Space straight from the library. **Any owner can publish** their own Space to the community (no admin gate) — publishing is a positive, reversible action confirmed with a consequence prompt.
+- **Multi-format ingestion** — upload **PDF, Markdown (`.md`), plain text (`.txt`), and images (`.png` / `.jpg` / `.webp`)**. Each format has its own ingestion strategy (PDFs and images go through Gemini vision; text/markdown are chunked directly), validated by extension **and** per-format magic bytes. A drag-and-drop upload modal shows per-file progress and an explicit public/private choice; a multi-format viewer renders PDF, image, rendered Markdown, and preformatted text.
+- **Per-document visibility** — inside a public Space each document is either **Shared** (visible to the community and usable by members' chats) or **Only me** (owner + explicitly-added members only). Default at upload is **Only me** (private-by-default); visibility is enforced in listing, RAG retrieval, **and** direct file/page-image fetches — a community browser can never see or retrieve another user's private material.
+- **ChatGPT-style chat** — a global left **conversation sidebar** across all spaces (Today / Previous 7 days / Older grouping, search, rename/delete, collapsible with persisted width) and a right **materials panel** with a prominent "Add material" CTA and a space switcher/breadcrumb. Answers **stream token-by-token** (Server-Sent Events), grounded strictly in the Space's materials. Messages carry avatars, timestamps, copy, and retry-on-error; the user message is persisted before streaming and partial answers survive an abort/network blip (no vanishing turns).
+- **Inline citations with source jump** — answers include clickable `[1]`, `[2]` citations; clicking one opens the source beside the chat (the exact PDF page, or the image/markdown/text document). The full source is viewable in-app.
 - **"Ask about this page"** — while viewing a PDF page, ask a question about it directly; the current page image plus text from the neighboring pages (N-1 / N+1) is sent to Gemini for a focused answer.
-- **Background ingestion with live progress** — uploads return immediately (`202`) and a render → vision-chunk → embed → store pipeline runs in an in-process async worker with bounded concurrency and per-page retries. The UI shows a status chip (`pending` → `processing` with a page counter → `completed` / `failed`) that polls until done, with a **Retry** (re-ingest) action for failures.
-- **Vision-based PDF chunking** — every page is rendered to an image and sent to Gemini, which extracts structured chunks (`text`, `formula`, `table`, `code`, `diagram`), section titles, and search keywords. Formulas come back as LaTeX and tables as Markdown.
+- **Background ingestion with live progress** — uploads return immediately (`202`) and a per-format (render →) chunk → embed → store pipeline runs in an in-process async worker with bounded concurrency and retries. The UI shows a status chip (`pending` → `processing` → `completed` / `failed`) that polls until done, with a **Retry** (re-ingest) action for failures.
+- **Vision-based chunking** — PDF pages and images are sent to Gemini, which extracts structured chunks (`text`, `formula`, `table`, `code`, `diagram`), section titles, and search keywords. Formulas come back as LaTeX and tables as Markdown.
 - **Hybrid vector + keyword search** — combines pgvector cosine similarity with PostgreSQL full-text (`tsvector`) matching, fused via Reciprocal Rank Fusion (RRF) for better recall than either alone.
-- **Subjects, folders, sharing & admin** — organize documents into nested folders (drag-and-drop or keyboard "Move to…"); subjects are private by default, can be shared by adding members by email, and admins can publish subjects/documents **globally** for anyone to subscribe to. An `is_admin` role gates global publishing and user listing.
+- **Folders** — organize documents into nested folders within a Space (drag-and-drop or keyboard "Move to…").
 - **Study tools** — generate, per document or folder:
   - **Study guides** — a structured, cited Markdown summary of the material.
   - **Quizzes** — multiple-choice + short-answer questions; take an attempt, get graded (MCQs locally, short answers by Gemini) with per-question review and **source-page citations**.
   - **Flashcards** — a spaced-repetition deck (SM-2 algorithm) with due-count tracking and a review flow (Again / Hard / Good / Easy).
-- **Accounts & auth** — email/password registration and login (JWT), a per-user Gemini API key stored **encrypted at rest**, and a full **forgot / reset password** flow (tokenized, anti-enumeration, email or dev-log delivery).
-- **Local embeddings, zero embedding API cost** — uses `sentence-transformers` with `BAAI/bge-m3` (1024-dim, strong multilingual support incl. Cyrillic/Macedonian) running on your own hardware.
+- **Accounts & auth** — email/password registration and login (JWT) **or Google Sign-In** (Google Identity Services ID-token flow; accounts auto-link by verified email). **Avatars** (Google picture or initials) appear top-right everywhere and on your chat messages. A per-user Gemini API key is stored **encrypted at rest** and can be **revealed to you** via an eye toggle on the settings page. Full **forgot / reset password** flow (tokenized, anti-enumeration, email or dev-log delivery).
+- **Gemini API embeddings** — chunks are embedded with Gemini's `gemini-embedding-001` (Matryoshka-truncated to 1024-dim to fit the vector column), using each user's own Gemini key — no local model download.
 - **Multilingual** — extraction, retrieval, and answers preserve the source language and respond in the language of your question.
-- **Hardened by default** — access-controlled file serving (no public static mount), path-traversal-proof uploads (uuid filenames + magic-byte validation), owner-scoped conversations/study artifacts (no IDOR), an explicit CORS allow-list, and rate limiting on auth **and** LLM-cost endpoints.
+- **Hardened by default** — access-controlled file serving (no public static mount), path-traversal-proof uploads (uuid filenames + magic-byte validation), owner-scoped conversations/study artifacts and per-document visibility (no IDOR), an explicit CORS allow-list, a global toast system + app error boundary, and rate limiting on auth **and** LLM-cost endpoints.
 
 ---
 
@@ -39,8 +44,9 @@ PaperMind turns a pile of PDFs into a searchable, conversational knowledge base.
 | --- | --- |
 | **Backend** | FastAPI, SQLAlchemy (async), Alembic, Pydantic, Uvicorn, slowapi (rate limiting) |
 | **Database** | PostgreSQL with the `pgvector` extension (vector + `tsvector` full-text search) |
-| **AI** | Google Gemini via `google-genai` (vision chunking + streaming chat + grading), `sentence-transformers` (local embeddings) |
-| **PDF** | PyMuPDF (`fitz`) for page rendering, `pdfjs-dist` in the browser viewer |
+| **AI** | Google Gemini via `google-genai` (vision chunking + streaming chat + grading + `gemini-embedding-001` embeddings) |
+| **Auth** | JWT (`python-jose`), Argon2 password hashing (`pwdlib`), Google Identity Services ID-token verification (`google-auth`) |
+| **Documents** | PyMuPDF (`fitz`) for PDF page rendering; `pdfjs-dist` + `markdown-it` in the browser viewer |
 | **Frontend** | Vue 3, TypeScript, Vite, Tailwind CSS v4, Pinia, Vue Router, markdown-it |
 | **Infra** | Docker, Docker Compose |
 
@@ -53,13 +59,17 @@ PaperMind turns a pile of PDFs into a searchable, conversational knowledge base.
 Upload is **asynchronous**: `POST …/documents` validates and stores the file, creates a `pending` `Document`, enqueues it on the in-process worker pool, and returns `202` immediately. The worker then runs:
 
 ```
-PDF upload (202, status=pending)
+Upload (202, status=pending)     PDF · Markdown · text · image
   → queue/worker       in-process asyncio worker picks up the job
-  → PdfRenderer        render each page to a PNG (PyMuPDF)
-  → VisionChunker      send each page image to Gemini → structured chunks
+  → per-format strategy
+      · PDF    PdfRenderer renders each page to a PNG (PyMuPDF) → VisionChunker
+      · image  raw bytes → VisionChunker (parameterized mime type)
+      · md/txt read + chunk by headings/size — no render, no vision
+  → VisionChunker      send each page/image to Gemini → structured chunks
                        (content, chunk_type, section_title, keywords);
                        pages run concurrently (INGESTION_CONCURRENCY) with retries
-  → LocalEmbedder      embed each chunk locally (BAAI/bge-m3, normalized)
+  → GeminiEmbedder     embed each chunk via the Gemini API (gemini-embedding-001,
+                       Matryoshka-truncated to 1024-dim, L2-normalized)
   → PostgreSQL         store DocumentChunk rows; progress (pages_processed)
                        and status (processing → completed / failed) are updated live
 ```
@@ -90,7 +100,8 @@ The **"Ask about this page"** flow (`PageChatAgent`) is separate: it skips retri
 - Python **3.12** (local dev uses 3.12; the backend Docker image is built on `python:3.13-slim` and the code runs on both)
 - Node.js **20+** (frontend `package.json` requires `>=20`)
 - PostgreSQL with the **pgvector** extension (the Compose stack uses the `ankane/pgvector` image)
-- A **Google Gemini API key** (each user also supplies their own key in-app for chat/upload)
+- A **Google Gemini API key** (each user supplies their own key in-app; it powers chat, ingestion **and** embeddings)
+- **(Optional) A Google OAuth client id** to enable "Sign in with Google" (see [Google Sign-In setup](#google-sign-in-setup)) — the app runs fine without it
 - Redis and SMTP are **optional** (not required to run; SMTP enables real password-reset emails, otherwise the reset link is logged)
 
 ---
@@ -116,8 +127,9 @@ The **"Ask about this page"** flow (`PageChatAgent`) is separate: it skips retri
 | `JWT_ALGORITHM` | yes | `HS256` | JWT signing algorithm |
 | `LOG_LEVEL` | no | `INFO` | Logging level |
 | `CORS_ORIGINS` | no | `http://localhost:5173` | Comma-separated allow-list of browser origins (credentials are enabled, so never `*`). Production example: `https://app.example.com,https://www.example.com` |
-| `ADMIN_EMAILS` | no | — | Comma-separated emails granted admin on register (and promoted at login if pre-existing). Admins may publish global content and list all users. |
-| `MAX_UPLOAD_SIZE_MB` | no | `50` | Max PDF upload size in MB (rejected mid-stream with `413`) |
+| `ADMIN_EMAILS` | no | — | Comma-separated emails granted admin on register (and promoted at login if pre-existing). Admins can delete any space, re-ingest any document, and list all users. **Publishing is not admin-gated** — any owner may publish their own Space. |
+| `GOOGLE_CLIENT_ID` | no | — | Google Identity Services OAuth 2.0 **Web** client id used to verify "Sign in with Google" ID tokens (`POST /auth/google`). Must match the frontend `VITE_GOOGLE_CLIENT_ID`. If blank, `/auth/google` returns `503` and the frontend hides the button (password login still works). See [Google Sign-In setup](#google-sign-in-setup). |
+| `MAX_UPLOAD_SIZE_MB` | no | `50` | Max upload size in MB for any format (rejected mid-stream with `413`) |
 | `MAX_PDF_PAGES` | no | `300` | Max page count accepted after opening the PDF (`413` if exceeded) |
 | `INGESTION_CONCURRENCY` | no | `4` | Concurrent Gemini vision page calls per document during background ingestion |
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | no | `60` | Lifetime (minutes) of a password-reset token |
@@ -130,8 +142,8 @@ The **"Ask about this page"** flow (`PageChatAgent`) is separate: it skips retri
 | `SMTP_PASSWORD` | no | — | SMTP password (optional) |
 | `GEMINI_API_KEY` | no | — | Server-level Gemini key (optional convenience default; per-user keys are the source of truth for chat/upload) |
 | `GEMINI_MODEL` | no | `gemini-3.5-flash` | Gemini model used for chunking, chat, and grading |
-| `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Local sentence-transformers model |
-| `EMBEDDING_DIMENSION` | no | `1024` | Embedding vector dimension (must match the model & DB column) |
+| `EMBEDDING_MODEL` | no | `gemini-embedding-001` | Gemini API embedding model (no local model); output is Matryoshka-truncated to `EMBEDDING_DIMENSION`. Uses each user's Gemini key |
+| `EMBEDDING_DIMENSION` | no | `1024` | Embedding vector dimension (must match the DB `Vector` column) |
 
 ### Frontend (`frontend/.env`, see `frontend/.env.example`)
 
@@ -139,6 +151,7 @@ The **"Ask about this page"** flow (`PageChatAgent`) is separate: it skips retri
 | --- | --- | --- | --- |
 | `VITE_API_URL` | no | `/api/v1` | Base URL the frontend uses to reach the API |
 | `VITE_PROXY_TARGET` | no | `http://localhost:8000` | Dev-server proxy target for `/api` (Docker sets this to `http://papermind-backend:8000`) |
+| `VITE_GOOGLE_CLIENT_ID` | no | — | Google Identity Services **Web** client id for the "Sign in with Google" button. Must match the backend `GOOGLE_CLIENT_ID`. Leave empty to hide the button and disable Google sign-in (password auth still works). See [Google Sign-In setup](#google-sign-in-setup). |
 
 ---
 
@@ -173,14 +186,15 @@ Services:
 
 ```bash
 # from the repo root
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build for sentence-transformers
 pip install -r requirements.txt          # add -r requirements-dev.txt for tooling/tests
 
 cd backend
-cp .env.example .env                      # set SECRET_KEY, DATABASE_URL, etc.
+cp .env.example .env                      # set SECRET_KEY, DATABASE_URL, GEMINI_* vars, etc.
 alembic upgrade head                      # run database migrations
 uvicorn app.main:app --reload --port 8000
 ```
+
+> No heavy local ML dependencies: embeddings run through the Gemini API, so there is no `torch`/`sentence-transformers` download.
 
 API docs will be at http://localhost:8000/api/v1/docs.
 
@@ -194,6 +208,24 @@ npm run dev                               # Vite dev server on http://localhost:
 ```
 
 Other frontend scripts: `npm run build`, `npm run preview`, `npm run lint`, `npm run type-check`, `npm run test:unit`.
+
+---
+
+## Google Sign-In setup
+
+Google sign-in is **optional** and **feature-flagged**: with no client id configured, the "Sign in with Google" button is hidden and `POST /auth/google` returns `503` — email/password auth works exactly as before. To enable it you need one **OAuth 2.0 Web client id** from Google, used by both the backend (to verify ID tokens) and the frontend (to render the button).
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. **APIs & Services → OAuth consent screen** — configure it (User type *External* is fine). While the app is in "Testing", add the Google accounts you'll sign in with as **Test users**.
+3. **APIs & Services → Credentials → Create Credentials → OAuth client ID**. Choose **Application type: Web application**.
+4. Under **Authorized JavaScript origins**, add every origin the app is served from — e.g. `http://localhost:5173` for local dev (and your production URL later). *No* redirect URI is needed: this uses the Google Identity Services **ID-token** flow, not the OAuth redirect/code flow.
+5. Create it and copy the generated **Client ID** (looks like `1234567890-abc123.apps.googleusercontent.com`).
+6. Put the **same** value in both env files — they must match, because the backend verifies each ID token's audience against it:
+   - `backend/.env` → `GOOGLE_CLIENT_ID=1234567890-abc123.apps.googleusercontent.com`
+   - `frontend/.env` → `VITE_GOOGLE_CLIENT_ID=1234567890-abc123.apps.googleusercontent.com`
+7. Restart the backend and rebuild/restart the frontend. The Google button now appears on the login and register pages.
+
+**How it works:** the frontend loads Google Identity Services, renders the button with `VITE_GOOGLE_CLIENT_ID`, and on success POSTs the resulting ID token to `POST /auth/google`. The backend verifies it against `GOOGLE_CLIENT_ID`, requires a Google-asserted verified email, then **resolves the account**: match by `google_id`, else link to an existing user with the same verified email (filling in avatar/name), else create a new Google-only user (no password). It returns the same app JWT as password login. There are no refresh tokens and no client secret.
 
 ---
 
@@ -231,16 +263,16 @@ See [`parallel-plan/TESTING.md`](parallel-plan/TESTING.md) for full details
 
 The API surface lives under `/api/v1` (see the routers in `backend/app/api/v1/routers/`). All non-auth routes require an `Authorization: Bearer <jwt>` header.
 
-- **Auth** — `POST /auth/register`, `POST /auth/token` (login), `POST /auth/forgot-password`, `POST /auth/reset-password` (rate-limited).
-- **Users** — `GET /users/me`, `PUT /users/me/gemini-key` (validated + encrypted), `GET /users/` (admin only).
-- **Subjects & sharing** — `GET/POST /subjects/`, `GET /subjects/public`, `PATCH/DELETE /subjects/{id}`, `POST/DELETE /subjects/{id}/subscribe`, `…/members` (owner-only member management). Global publishing is admin-only.
-- **Folders** — CRUD under a subject for organizing documents.
-- **Documents (background ingestion)** — `POST /subjects/{id}/documents` (`202`), `GET /subjects/{id}/documents`, `GET /documents/{id}/status` (poll), `POST /documents/{id}/reingest`, `PATCH /documents/{id}` (move), `GET /documents/{id}/file`, `GET /documents/{id}/pages/{n}/image`, `DELETE /documents/{id}`.
-- **Chat (SSE)** — `POST /chat/` and `POST /chat/page` stream `text/event-stream`; `GET/PATCH/DELETE /chat/conversations/{id}` and `GET /subjects/{id}/conversations` for history.
+- **Auth** — `POST /auth/register`, `POST /auth/token` (login), `POST /auth/google` (Sign in with Google; `503` when unconfigured), `POST /auth/forgot-password`, `POST /auth/reset-password` (all rate-limited).
+- **Users** — `GET /users/me` (profile incl. `avatar_url`), `PUT /users/me/gemini-key` (validated + encrypted), `GET /users/me/gemini-key` (owner-only decrypt/reveal for the eye toggle), `DELETE /users/me/gemini-key`, `GET /users/` (admin only).
+- **Spaces (subjects) & sharing** — `GET/POST /subjects/`, `GET /subjects/public` (community), `GET /subjects/{slug}`, `PATCH/DELETE /subjects/{id}`, `POST/DELETE /subjects/{id}/subscribe`, `…/members` (owner-only member management). Publishing = setting a Space's `is_global` via `PATCH` — **allowed for any owner** (no admin gate). Routes/params keep the `subjects` name; the UI calls them Spaces.
+- **Folders** — CRUD under a Space for organizing documents.
+- **Documents (multi-format, background ingestion)** — `POST /subjects/{id}/documents` (`202`; PDF/Markdown/TXT/image, per-upload public/private choice), `GET /subjects/{id}/documents` (filtered by per-doc visibility), `GET /documents/{id}/status` (poll), `POST /documents/{id}/reingest`, `PATCH /documents/{id}` (move), `GET /documents/{id}/file` (media type per format), `GET /documents/{id}/pages/{n}/image` (PDF only), `DELETE /documents/{id}`. File and page-image serving enforce per-document visibility (an "Only me" doc in a public Space is `404` to non-members).
+- **Chat (SSE)** — `POST /chat/` and `POST /chat/page` stream `text/event-stream`; `GET /chat/conversations` (global list across all Spaces for the sidebar), `GET/PATCH/DELETE /chat/conversations/{id}`, and `GET /subjects/{id}/conversations` for per-space history.
 - **Study** — `POST/GET/DELETE /study/guides`, `/study/quizzes` (+ `…/attempts`, `…/attempts/{id}/submit`), `/study/decks` (+ `…/review`, `…/cards/{id}/review`).
 - **Health** — `GET /health`.
 
-From the UI: register/login, add your Gemini key in your profile, browse the library, upload PDFs, open `/chat/{subjectSlug}` to chat with the source viewer, and open `/study/{subjectSlug}` for guides, quizzes, and flashcards.
+From the UI: register/login (email/password or Google), add your Gemini key in your profile (with a reveal toggle), browse your and community Spaces, upload PDFs/Markdown/text/images choosing Shared or Only-me, open `/chat/{subjectSlug}` to chat with the source viewer and conversation sidebar, and open `/study/{subjectSlug}` for guides, quizzes, and flashcards.
 
 ---
 
@@ -296,3 +328,14 @@ papermind/
 - **No refresh tokens** — JWT access tokens expire after `ACCESS_TOKEN_EXPIRE_MINUTES`; there is no refresh-token rotation, so users re-authenticate when a token lapses.
 - **Docker does not auto-migrate** — run `alembic upgrade head` once after `docker compose up` (see setup).
 - **Rate limiting is per-process, in-memory** — slowapi keeps counters in memory, so limits are per instance; horizontal scaling would need a shared (e.g. Redis) store.
+
+---
+
+## Known gaps / future work
+
+PaperMind is pivoting from a solo "chat with your PDFs" tool toward a collaborative knowledge platform for students; the current release intentionally stops short of the following, which are deliberate next steps rather than bugs:
+
+- **Community moderation** — publishing a Space to the community is open to any owner and has no reporting/takedown/spam controls yet. Mitigations today: browsing the community is opt-in and owners only ever publish their own content. `ensure_can_set_global` is retained as the single, documented hook to reintroduce moderation/rate-limits.
+- **Custom avatar upload** — Google users get their Google picture and everyone else gets a generated initial; uploading a custom avatar is not supported yet.
+- **Light mode** — the app ships only the dark "Scholarly Aurora" theme; there is no theme toggle.
+- **Real-time collaboration** — no live co-editing, presence, whiteboards/boards, or collaborative docs. The "Space" model and per-document visibility are designed to accommodate these later, but they are not built.

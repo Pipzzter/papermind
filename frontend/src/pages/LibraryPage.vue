@@ -86,10 +86,7 @@ async function loadAll() {
   loading.value = true
   loadError.value = ''
   try {
-    const [mine, pub] = await Promise.all([
-      subjectsApi.list(),
-      subjectsApi.listPublic(),
-    ])
+    const [mine, pub] = await Promise.all([subjectsApi.list(), subjectsApi.listPublic()])
     mySubjects.value = mine.subjects
     publicSubjects.value = pub.subjects
   } catch (e) {
@@ -108,10 +105,7 @@ onMounted(loadAll)
  * action doesn't blank the page. Keeps every group in sync after a mutation.
  */
 async function refresh() {
-  const [mine, pub] = await Promise.all([
-    subjectsApi.list(),
-    subjectsApi.listPublic(),
-  ])
+  const [mine, pub] = await Promise.all([subjectsApi.list(), subjectsApi.listPublic()])
   mySubjects.value = mine.subjects
   publicSubjects.value = pub.subjects
 }
@@ -156,9 +150,7 @@ async function onConfirm() {
   } catch (e) {
     // Keep the dialog open and show the reason inline so the user can retry.
     confirmError.value =
-      e instanceof ApiError
-        ? e.message
-        : `Couldn't update “${subject.name}”. Please try again.`
+      e instanceof ApiError ? e.message : `Couldn't update “${subject.name}”. Please try again.`
   } finally {
     confirmLoading.value = false
   }
@@ -173,9 +165,7 @@ async function subscribe(subject: Subject) {
     await refresh()
     toast.success(`Added “${subject.name}” to your library`)
   } catch (e) {
-    toast.error(
-      e instanceof ApiError ? e.message : `Couldn't add “${subject.name}”.`,
-    )
+    toast.error(e instanceof ApiError ? e.message : `Couldn't add “${subject.name}”.`)
   } finally {
     setPending(subject.id, false)
   }
@@ -189,9 +179,7 @@ async function unsubscribe(subject: Subject) {
     await refresh()
     toast.success(`Removed “${subject.name}” from your library`)
   } catch (e) {
-    toast.error(
-      e instanceof ApiError ? e.message : `Couldn't remove “${subject.name}”.`,
-    )
+    toast.error(e instanceof ApiError ? e.message : `Couldn't remove “${subject.name}”.`)
   } finally {
     setPending(subject.id, false)
   }
@@ -222,12 +210,12 @@ function clearFilters() {
         <AppIcon name="layers" class="h-3.5 w-3.5" />
         Knowledge library
       </span>
-      <h1 class="text-3xl font-extrabold leading-tight tracking-tight text-ink sm:text-5xl">
-        Your <span class="text-gradient">knowledge library</span>
+      <h1 class="font-display text-3xl font-bold leading-tight tracking-tight text-ink sm:text-5xl">
+        Your <span class="text-accent-ink">knowledge library</span>
       </h1>
       <p class="mx-auto mt-5 max-w-xl text-lg leading-relaxed text-ink-soft">
-        Every space you own or follow, in one place. Keep spaces private, publish them for the
-        whole community, or add spaces others have shared — all ready to chat with.
+        Every space you own or follow, in one place. Keep spaces private, publish them for the whole
+        community, or add spaces others have shared — all ready to chat with.
       </p>
       <button
         type="button"
@@ -256,37 +244,32 @@ function clearFilters() {
         </button>
       </div>
 
-      <!-- Loading skeletons -->
+      <!-- Loading skeletons (DESIGN §9) -->
       <div v-else-if="loading" class="space-y-10">
-        <div class="h-24 animate-pulse rounded-2xl border border-line bg-surface/60" />
+        <div class="skeleton h-24" />
         <div v-for="block in 2" :key="block">
-          <div class="mb-6 h-6 w-56 animate-pulse rounded-lg bg-surface/70" />
+          <div class="skeleton mb-6 h-6 w-56" />
           <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div
-              v-for="n in 3"
-              :key="n"
-              class="h-48 animate-pulse rounded-2xl border border-line bg-surface/60"
-            />
+            <div v-for="n in 3" :key="n" class="skeleton h-48" />
           </div>
         </div>
       </div>
 
       <!-- Empty library (no spaces at all) -->
-      <div
-        v-else-if="!hasAnySpaces"
-        class="card flex flex-col items-center px-6 py-16 text-center"
-      >
-        <span
-          class="grid h-14 w-14 place-items-center rounded-2xl border border-line bg-surface-strong text-accent-soft"
-        >
+      <div v-else-if="!hasAnySpaces" class="card flex flex-col items-center px-6 py-16 text-center">
+        <span class="grid h-14 w-14 place-items-center rounded-2xl bg-accent/12 text-accent-ink">
           <AppIcon name="layers" class="h-7 w-7" />
         </span>
-        <h3 class="mt-5 text-lg font-semibold text-ink">Your library is empty</h3>
+        <h3 class="mt-5 font-display text-lg font-semibold text-ink">Your library is empty</h3>
         <p class="mt-2 max-w-sm text-sm text-ink-muted">
           Create your first space, add materials, and start chatting with them. You can publish a
           space to the community whenever you're ready.
         </p>
-        <button type="button" class="btn-primary mt-6 px-5 py-2.5 text-sm" @click="showCreate = true">
+        <button
+          type="button"
+          class="btn-primary mt-6 px-5 py-2.5 text-sm"
+          @click="showCreate = true"
+        >
           <AppIcon name="plus" class="h-4 w-4" />
           Create your first space
         </button>
@@ -305,10 +288,7 @@ function clearFilters() {
         />
 
         <!-- No matches for the current filters -->
-        <div
-          v-if="shownCount === 0"
-          class="card flex flex-col items-center px-6 py-14 text-center"
-        >
+        <div v-if="shownCount === 0" class="card flex flex-col items-center px-6 py-14 text-center">
           <span
             class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-surface-strong text-ink-muted"
           >
@@ -333,8 +313,10 @@ function clearFilters() {
           <!-- ===================== PRIVATE (owned) ===================== -->
           <section v-if="groups.privateOwned.length > 0">
             <header class="mb-5">
-              <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                <AppIcon name="lock" class="h-5 w-5 text-accent-soft" />
+              <h2
+                class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl"
+              >
+                <AppIcon name="lock" class="h-5 w-5 text-accent-ink" />
                 Your private spaces
                 <span
                   class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
@@ -343,7 +325,8 @@ function clearFilters() {
                 </span>
               </h2>
               <p class="mt-1.5 text-sm text-ink-muted">
-                Only you and members you add can see these. Publish one to share it with the community.
+                Only you and members you add can see these. Publish one to share it with the
+                community.
               </p>
             </header>
             <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -370,8 +353,10 @@ function clearFilters() {
           <!-- ===================== PUBLIC (owned) ===================== -->
           <section v-if="groups.publicOwned.length > 0">
             <header class="mb-5">
-              <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                <AppIcon name="globe" class="h-5 w-5 text-accent-soft" />
+              <h2
+                class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl"
+              >
+                <AppIcon name="globe" class="h-5 w-5 text-accent-ink" />
                 Your public spaces
                 <span
                   class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
@@ -408,8 +393,10 @@ function clearFilters() {
           <section v-if="groups.community.length > 0">
             <header class="mb-5 flex flex-wrap items-end justify-between gap-3">
               <div>
-                <h2 class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                  <AppIcon name="compass" class="h-5 w-5 text-accent-soft" />
+                <h2
+                  class="flex items-center gap-2 text-xl font-bold tracking-tight text-ink sm:text-2xl"
+                >
+                  <AppIcon name="compass" class="h-5 w-5 text-accent-ink" />
                   Community spaces
                   <span
                     class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-semibold text-ink-muted"
@@ -487,7 +474,9 @@ function clearFilters() {
     <!-- Publish / unpublish consequence confirmation -->
     <ConfirmModal
       v-if="confirmState"
-      :title="confirmState.type === 'publish' ? 'Publish to the community?' : 'Make this space private?'"
+      :title="
+        confirmState.type === 'publish' ? 'Publish to the community?' : 'Make this space private?'
+      "
       :message="confirmMessage"
       :confirm-label="confirmState.type === 'publish' ? 'Publish' : 'Make private'"
       :loading="confirmLoading"

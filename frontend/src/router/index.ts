@@ -39,6 +39,15 @@ const router = createRouter({
       meta: { open: true, title: 'Home' },
     },
     {
+      // Invite join page (DECISIONS D3, CONTRACTS C2/C7). `open` so it renders
+      // for BOTH guests (who see a preview then sign in, round-tripping via
+      // ?redirect) and authed users (who can accept). Session 1.
+      path: '/join/:token',
+      name: 'join',
+      component: () => import('@/pages/JoinPage.vue'),
+      meta: { open: true, title: 'Join a space' },
+    },
+    {
       path: '/library',
       name: 'library',
       component: () => import('@/pages/LibraryPage.vue'),

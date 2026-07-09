@@ -416,3 +416,49 @@ export interface UserRef {
   avatar_url: string | null
 }
 
+// ===========================================================================
+// --- v3 (S1): invites ---
+// Invite-link shapes (CONTRACTS C2/C8). Consumed by invitesApi (services.ts),
+// InviteManagerModal (owner side) and JoinPage (invitee side). Session 2 adds
+// its OWN separate region below/around this one — keep these boundaries clean.
+// ===========================================================================
+/** An invite link as shown to its owner — mirrors backend InviteResponse. */
+export interface InviteInfo {
+  id: number
+  token: string
+  /** Pre-built shareable link: `{FRONTEND_BASE_URL}/join/{token}`. */
+  url: string
+  created_at: string
+  /** ISO expiry, or null when the link never expires. */
+  expires_at: string | null
+  /** Optional cap on accepts, or null for unlimited. */
+  max_uses: number | null
+  use_count: number
+  revoked_at: string | null
+  /** Computed: not revoked, not expired, uses remaining. */
+  is_active: boolean
+}
+
+/**
+ * Public preview shown on the join page (guests AND authed users). Reveals only
+ * the space name, its owner and a member count — never any documents (D3).
+ * `already_member` is always false for guests.
+ */
+export interface InvitePreview {
+  subject_name: string
+  owner: UserRef | null
+  member_count: number
+  valid: boolean
+  reason: 'expired' | 'revoked' | 'exhausted' | null
+  already_member: boolean
+}
+
+/** Result of accepting an invite — carries the parts to route to the Space. */
+export interface InviteAcceptResponse {
+  subject_id: number
+  owner_username: string | null
+  slug: string
+  name: string
+  already_member: boolean
+}
+

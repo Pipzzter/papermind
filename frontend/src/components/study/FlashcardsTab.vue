@@ -40,8 +40,7 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
     })
     showModal.value = false
   } catch (e) {
-    modalError.value =
-      e instanceof ApiError ? e.message : 'Could not start generation.'
+    modalError.value = e instanceof ApiError ? e.message : 'Could not start generation.'
   } finally {
     submitting.value = false
   }
@@ -94,9 +93,11 @@ async function closeReview() {
       v-if="decks.length === 0"
       class="card grid place-items-center gap-3 px-6 py-16 text-center"
     >
-      <AppIcon name="cards" class="h-10 w-10 text-ink-faint" />
+      <span class="grid h-14 w-14 place-items-center rounded-2xl bg-accent/12 text-accent-ink">
+        <AppIcon name="cards" class="h-7 w-7" />
+      </span>
       <div>
-        <p class="font-medium text-ink">No flashcard decks yet</p>
+        <p class="font-display text-lg font-semibold text-ink">No flashcard decks yet</p>
         <p class="mt-1 text-sm text-ink-muted">
           Generate a deck and review it with spaced repetition.
         </p>
@@ -107,13 +108,9 @@ async function closeReview() {
     </div>
 
     <ul v-else class="space-y-2.5">
-      <li
-        v-for="d in decks"
-        :key="d.id"
-        class="card flex items-center justify-between gap-4 p-4"
-      >
+      <li v-for="d in decks" :key="d.id" class="card flex items-center justify-between gap-4 p-4">
         <div class="flex min-w-0 items-center gap-3">
-          <AppIcon name="cards" class="h-5 w-5 shrink-0 text-accent-soft" />
+          <AppIcon name="cards" class="h-5 w-5 shrink-0 text-accent-ink" />
           <div class="min-w-0">
             <p class="truncate font-medium text-ink">{{ d.name }}</p>
             <p class="text-xs text-ink-muted">
@@ -129,7 +126,7 @@ async function closeReview() {
         <div class="flex shrink-0 items-center gap-3">
           <span
             v-if="d.status === 'completed' && d.due_count > 0"
-            class="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[0.7rem] font-medium text-accent-soft"
+            class="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[0.7rem] font-medium text-accent-ink"
           >
             {{ d.due_count }} due
           </span>

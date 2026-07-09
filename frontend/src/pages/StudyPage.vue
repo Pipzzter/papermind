@@ -61,9 +61,7 @@ function resolveFromSlug() {
   const owner = route.params.owner as string | undefined
   const slug = route.params.subjectSlug as string | undefined
   if (owner && slug) {
-    const match = subjects.value.find(
-      (s) => s.owner_username === owner && s.slug === slug,
-    )
+    const match = subjects.value.find((s) => s.owner_username === owner && s.slug === slug)
     if (match) {
       selectSubject(match, { updateUrl: false })
       return
@@ -111,7 +109,7 @@ watch(
     <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div>
         <p class="eyebrow"><AppIcon name="graduation" class="h-4 w-4" /> Study</p>
-        <h1 class="mt-1 text-2xl font-semibold text-ink sm:text-3xl">
+        <h1 class="mt-1 font-display text-2xl font-bold text-ink sm:text-3xl">
           {{ subject ? subject.name : 'Study tools' }}
         </h1>
         <p class="mt-1 text-sm text-ink-muted">
@@ -122,20 +120,26 @@ watch(
       <!-- Subject switcher -->
       <div v-if="subjects.length > 1 || subject" class="min-w-52">
         <label class="mb-1 block text-xs font-medium text-ink-muted">Space</label>
-        <select
-          :value="subject?.id ?? ''"
-          class="w-full rounded-xl border border-line bg-surface-soft px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-          @change="
-            (e) => {
-              const id = Number((e.target as HTMLSelectElement).value)
-              const s = subjects.find((x) => x.id === id)
-              if (s) selectSubject(s)
-            }
-          "
-        >
-          <option value="" disabled>Choose a space…</option>
-          <option v-for="s in subjects" :key="s.id" :value="s.id">{{ s.name }}</option>
-        </select>
+        <div class="relative">
+          <select
+            :value="subject?.id ?? ''"
+            class="w-full appearance-none rounded-xl2 border border-line bg-surface-soft py-2 pl-3 pr-9 text-sm text-ink shadow-soft transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+            @change="
+              (e) => {
+                const id = Number((e.target as HTMLSelectElement).value)
+                const s = subjects.find((x) => x.id === id)
+                if (s) selectSubject(s)
+              }
+            "
+          >
+            <option value="" disabled>Choose a space…</option>
+            <option v-for="s in subjects" :key="s.id" :value="s.id">{{ s.name }}</option>
+          </select>
+          <AppIcon
+            name="chevron-down"
+            class="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+          />
+        </div>
       </div>
     </div>
 
@@ -144,12 +148,15 @@ watch(
       v-if="!hasGeminiKey"
       class="mb-6 flex items-start gap-3 rounded-2xl border border-accent/30 bg-accent/10 p-4"
     >
-      <AppIcon name="key" class="mt-0.5 h-5 w-5 shrink-0 text-accent-soft" />
+      <AppIcon name="key" class="mt-0.5 h-5 w-5 shrink-0 text-accent-ink" />
       <div class="text-sm">
         <p class="font-medium text-ink">Add your Gemini API key to generate study tools</p>
         <p class="mt-0.5 text-ink-muted">
           Guides, quizzes, and flashcards are generated with your own key.
-          <RouterLink to="/profile" class="text-accent-soft underline underline-offset-2">
+          <RouterLink
+            to="/profile"
+            class="font-medium text-accent-ink underline underline-offset-2 hover:text-accent"
+          >
             Add it in your profile
           </RouterLink>
           .
@@ -158,8 +165,11 @@ watch(
     </div>
 
     <!-- Loading / errors / empty -->
-    <div v-if="loadingSubjects" class="flex items-center gap-2 py-16 text-ink-muted">
-      <AppIcon name="spinner" class="h-5 w-5 animate-spin" /> Loading…
+    <div v-if="loadingSubjects" class="space-y-4" aria-hidden="true">
+      <div class="skeleton h-10 w-40" />
+      <div class="skeleton h-16" />
+      <div class="skeleton h-16" />
+      <div class="skeleton h-16" />
     </div>
     <p v-else-if="subjectsError" class="py-16 text-center text-danger">{{ subjectsError }}</p>
 
@@ -167,9 +177,11 @@ watch(
       v-else-if="subjects.length === 0"
       class="card grid place-items-center gap-3 px-6 py-20 text-center"
     >
-      <AppIcon name="graduation" class="h-10 w-10 text-ink-faint" />
+      <span class="grid h-14 w-14 place-items-center rounded-2xl bg-accent/12 text-accent-ink">
+        <AppIcon name="graduation" class="h-7 w-7" />
+      </span>
       <div>
-        <p class="font-medium text-ink">No spaces yet</p>
+        <p class="font-display text-lg font-semibold text-ink">No spaces yet</p>
         <p class="mt-1 text-sm text-ink-muted">
           Create a space and upload material first, then come back to study.
         </p>
@@ -180,12 +192,11 @@ watch(
     </div>
 
     <!-- Subject chooser prompt (multiple subjects, none picked) -->
-    <div
-      v-else-if="!subject"
-      class="card grid place-items-center gap-3 px-6 py-20 text-center"
-    >
-      <AppIcon name="compass" class="h-10 w-10 text-ink-faint" />
-      <p class="font-medium text-ink">Choose a space to start studying</p>
+    <div v-else-if="!subject" class="card grid place-items-center gap-3 px-6 py-20 text-center">
+      <span class="grid h-14 w-14 place-items-center rounded-2xl bg-accent/12 text-accent-ink">
+        <AppIcon name="compass" class="h-7 w-7" />
+      </span>
+      <p class="font-display text-lg font-semibold text-ink">Choose a space to start studying</p>
       <p class="text-sm text-ink-muted">Pick one from the dropdown above.</p>
     </div>
 
@@ -210,8 +221,16 @@ watch(
       </div>
 
       <KeepAlive>
-        <GuidesTab v-if="activeTab === 'guides'" :key="`g-${subject.id}`" :subject-id="subject.id" />
-        <QuizzesTab v-else-if="activeTab === 'quizzes'" :key="`q-${subject.id}`" :subject-id="subject.id" />
+        <GuidesTab
+          v-if="activeTab === 'guides'"
+          :key="`g-${subject.id}`"
+          :subject-id="subject.id"
+        />
+        <QuizzesTab
+          v-else-if="activeTab === 'quizzes'"
+          :key="`q-${subject.id}`"
+          :subject-id="subject.id"
+        />
         <FlashcardsTab v-else :key="`f-${subject.id}`" :subject-id="subject.id" />
       </KeepAlive>
     </template>

@@ -39,9 +39,7 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
     showModal.value = false
   } catch (e) {
     modalError.value =
-      e instanceof ApiError
-        ? e.message
-        : 'Could not start generation. Please try again.'
+      e instanceof ApiError ? e.message : 'Could not start generation. Please try again.'
   } finally {
     submitting.value = false
   }
@@ -67,17 +65,12 @@ async function confirmRemove() {
 </script>
 
 <template>
-  <GuideReader
-    v-if="openGuideId !== null"
-    :guide-id="openGuideId"
-    @back="openGuideId = null"
-  />
+  <GuideReader v-if="openGuideId !== null" :guide-id="openGuideId" @back="openGuideId = null" />
 
   <div v-else>
     <div class="mb-4 flex items-center justify-between">
       <p class="text-sm text-ink-muted">
-        Auto-generated study guides that summarise your material with page
-        references.
+        Auto-generated study guides that summarise your material with page references.
       </p>
       <button type="button" class="btn-primary px-4 py-2 text-sm" @click="showModal = true">
         <AppIcon name="sparkles" class="h-4 w-4" /> Generate guide
@@ -89,9 +82,11 @@ async function confirmRemove() {
       v-if="guides.length === 0"
       class="card grid place-items-center gap-3 px-6 py-16 text-center"
     >
-      <AppIcon name="book-open" class="h-10 w-10 text-ink-faint" />
+      <span class="grid h-14 w-14 place-items-center rounded-2xl bg-accent/12 text-accent-ink">
+        <AppIcon name="book-open" class="h-7 w-7" />
+      </span>
       <div>
-        <p class="font-medium text-ink">No study guides yet</p>
+        <p class="font-display text-lg font-semibold text-ink">No study guides yet</p>
         <p class="mt-1 text-sm text-ink-muted">
           Generate one from a space, folder, or a single document.
         </p>
@@ -103,11 +98,7 @@ async function confirmRemove() {
 
     <!-- List -->
     <ul v-else class="space-y-2.5">
-      <li
-        v-for="g in guides"
-        :key="g.id"
-        class="card flex items-center justify-between gap-4 p-4"
-      >
+      <li v-for="g in guides" :key="g.id" class="card flex items-center justify-between gap-4 p-4">
         <button
           type="button"
           class="flex min-w-0 flex-1 items-center gap-3 text-left"
@@ -115,13 +106,10 @@ async function confirmRemove() {
           :class="g.status === 'completed' ? 'cursor-pointer' : 'cursor-default'"
           @click="g.status === 'completed' && (openGuideId = g.id)"
         >
-          <AppIcon name="book-open" class="h-5 w-5 shrink-0 text-accent-soft" />
+          <AppIcon name="book-open" class="h-5 w-5 shrink-0 text-accent-ink" />
           <div class="min-w-0">
             <p class="truncate font-medium text-ink">{{ g.title }}</p>
-            <p
-              v-if="g.status === 'failed' && g.error_message"
-              class="truncate text-xs text-danger"
-            >
+            <p v-if="g.status === 'failed' && g.error_message" class="truncate text-xs text-danger">
               {{ g.error_message }}
             </p>
           </div>

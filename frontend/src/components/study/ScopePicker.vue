@@ -28,9 +28,7 @@ function docStatus(doc: DocumentInfo): string {
   return (doc as unknown as { status?: string }).status ?? 'completed'
 }
 
-const readyDocuments = computed(() =>
-  documents.value.filter((d) => docStatus(d) === 'completed'),
-)
+const readyDocuments = computed(() => documents.value.filter((d) => docStatus(d) === 'completed'))
 
 async function load() {
   loading.value = true
@@ -84,9 +82,7 @@ const folderOptions = computed(() => {
   }
   const out: { id: number; label: string }[] = []
   const walk = (parentId: number | null, depth: number) => {
-    for (const f of (byParent.get(parentId) ?? []).sort((a, b) =>
-      a.name.localeCompare(b.name),
-    )) {
+    for (const f of (byParent.get(parentId) ?? []).sort((a, b) => a.name.localeCompare(b.name))) {
       out.push({ id: f.id, label: `${'  '.repeat(depth)}${f.name}` })
       walk(f.id, depth + 1)
     }
@@ -102,13 +98,13 @@ const folderOptions = computed(() => {
       <label class="mb-1.5 block text-xs font-medium text-ink-muted">Generate from</label>
       <div class="flex flex-wrap gap-2">
         <button
-          v-for="opt in (['subject', 'folder', 'document'] as ScopeKind[])"
+          v-for="opt in ['subject', 'folder', 'document'] as ScopeKind[]"
           :key="opt"
           type="button"
           class="rounded-xl border px-3 py-1.5 text-sm font-medium capitalize transition-colors"
           :class="
             kind === opt
-              ? 'border-accent/40 bg-accent/10 text-accent-soft'
+              ? 'border-accent/40 bg-accent/10 text-accent-ink'
               : 'border-line bg-surface-soft text-ink-muted hover:text-ink'
           "
           @click="kind = opt"
@@ -125,28 +121,40 @@ const folderOptions = computed(() => {
 
     <template v-else>
       <div v-if="kind === 'folder'">
-        <select
-          v-model.number="selectedFolderId"
-          class="w-full rounded-xl border border-line bg-surface-soft px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option :value="null" disabled>Select a folder…</option>
-          <option v-for="o in folderOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
-        </select>
+        <div class="relative">
+          <select
+            v-model.number="selectedFolderId"
+            class="w-full appearance-none rounded-xl2 border border-line bg-surface-soft py-2 pl-3 pr-9 text-sm text-ink shadow-soft transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+          >
+            <option :value="null" disabled>Select a folder…</option>
+            <option v-for="o in folderOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
+          </select>
+          <AppIcon
+            name="chevron-down"
+            class="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+          />
+        </div>
         <p v-if="folderOptions.length === 0" class="mt-1 text-xs text-ink-muted">
           This space has no folders.
         </p>
       </div>
 
       <div v-else-if="kind === 'document'">
-        <select
-          v-model.number="selectedDocumentId"
-          class="w-full rounded-xl border border-line bg-surface-soft px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option :value="null" disabled>Select a document…</option>
-          <option v-for="d in readyDocuments" :key="d.id" :value="d.id">
-            {{ d.filename }}
-          </option>
-        </select>
+        <div class="relative">
+          <select
+            v-model.number="selectedDocumentId"
+            class="w-full appearance-none rounded-xl2 border border-line bg-surface-soft py-2 pl-3 pr-9 text-sm text-ink shadow-soft transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+          >
+            <option :value="null" disabled>Select a document…</option>
+            <option v-for="d in readyDocuments" :key="d.id" :value="d.id">
+              {{ d.filename }}
+            </option>
+          </select>
+          <AppIcon
+            name="chevron-down"
+            class="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+          />
+        </div>
         <p v-if="readyDocuments.length === 0" class="mt-1 text-xs text-ink-muted">
           No fully-processed documents in this space yet.
         </p>

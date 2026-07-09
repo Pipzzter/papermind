@@ -67,6 +67,17 @@ const router = createRouter({
       component: () => import('@/pages/UserProfilePage.vue'),
       meta: { title: 'Profile' },
     },
+    // ----- v3 (S4): space page (CONTRACTS C7, DECISIONS D8) -----
+    {
+      // The canonical "home of a Space": owner-scoped, split-screen materials +
+      // preview + activity. Resolves via subjectsApi.getByOwnerSlug (403 → lock
+      // card, 404 → not-found). Library cards + chat breadcrumb land here.
+      path: '/space/:owner/:subjectSlug',
+      name: 'space',
+      component: () => import('@/pages/SpacePage.vue'),
+      meta: { title: 'Space' },
+    },
+    // ----- end v3 (S4) -----
     {
       // Choose-your-handle gate (Google/legacy users land here before using the
       // app; see the beforeEach username gate). Authed, not public.

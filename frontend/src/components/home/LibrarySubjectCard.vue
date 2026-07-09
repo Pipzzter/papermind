@@ -4,8 +4,8 @@
  * (private / public / community) — the section-specific buttons come in via the
  * `#actions` slot.
  *
- * The whole card is a link that opens the space in chat
- * (`/chat/:owner/:slug`) using a
+ * The whole card is a link that opens the space's Space page
+ * (`/space/:owner/:subjectSlug`, v3 S4) using a
  * "stretched link" overlay: an absolutely-positioned <RouterLink> (z-1) covers
  * the card, while the action buttons sit in a layer above it (z-2) so they stay
  * independently clickable and don't trigger navigation.
@@ -26,13 +26,13 @@ const props = withDefaults(
   { badge: 'public' },
 )
 
-// Route that opens this space's chat, pre-selecting it via the owner-scoped URL
-// (/chat/<owner>/<slug>). If the owner has no handle (rare: owner deleted), fall
-// back to bare chat — the space can still be picked from the materials panel.
+// Route that opens this space's Space page via the owner-scoped URL
+// (/space/<owner>/<slug>, v3 S4). If the owner has no handle (rare: owner
+// deleted), fall back to bare chat — the space can still be picked there.
 const openTo = computed(() =>
   props.subject.owner_username
     ? {
-        name: 'chat-subject',
+        name: 'space',
         params: { owner: props.subject.owner_username, subjectSlug: props.subject.slug },
       }
     : { name: 'chat' },

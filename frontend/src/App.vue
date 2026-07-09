@@ -4,6 +4,9 @@ import { useRoute } from 'vue-router'
 import DefaultLayout from '@/layouts/DefaultLayout.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+// v3 (S5): the global Ctrl/Cmd+K quick switcher — mounted once here so it's
+// reachable from every authenticated page (it self-gates to authed users).
+import QuickSwitcher from '@/components/ui/QuickSwitcher.vue'
 
 const route = useRoute()
 
@@ -58,6 +61,7 @@ function reload() {
     </div>
     <RouterView v-else />
   </DefaultLayout>
+  <QuickSwitcher />
   <ToastHost />
 </template>
 

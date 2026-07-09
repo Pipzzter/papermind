@@ -30,6 +30,7 @@ const newEmail = ref('')
 const adding = ref(false)
 const error = ref('')
 const removingId = ref<number | null>(null)
+const pendingRemove = ref<UserSummary | null>(null)
 
 // --- Subject settings (edit) + delete (type-to-confirm) ---
 const showSettings = ref(false)
@@ -54,10 +55,10 @@ async function confirmDelete() {
   } catch (e) {
     deleteError.value =
       e instanceof ApiError && e.status === 403
-        ? 'You do not have permission to delete this subject.'
+        ? 'You do not have permission to delete this space.'
         : e instanceof Error
           ? e.message
-          : 'Failed to delete subject.'
+          : 'Failed to delete space.'
   } finally {
     deleting.value = false
   }
@@ -93,6 +94,8 @@ async function addMember() {
     // Avoid duplicates if the backend returns an already-present member.
     if (!members.value.some((m) => m.id === member.id)) {
       members.value.push(member)
+      // Keep the header count in sync (was stale until a full reload).
+      emit('updated', { ...props.subject, member_count: props.subject.member_count + 1 })
     }
     newEmail.value = ''
   } catch (e) {
@@ -111,13 +114,24 @@ async function addMember() {
   }
 }
 
-async function removeMember(member: UserSummary) {
-  if (removingId.value !== null) return
+function askRemoveMember(member: UserSummary) {
+  pendingRemove.value = member
+}
+
+async function confirmRemoveMember() {
+  const member = pendingRemove.value
+  if (!member || removingId.value !== null) return
   removingId.value = member.id
   error.value = ''
   try {
     await subjectsApi.removeMember(props.subject.id, member.id)
     members.value = members.value.filter((m) => m.id !== member.id)
+    // Keep the header count in sync (was stale until a full reload).
+    emit('updated', {
+      ...props.subject,
+      member_count: Math.max(0, props.subject.member_count - 1),
+    })
+    pendingRemove.value = null
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to remove member.'
   } finally {
@@ -166,7 +180,7 @@ async function removeMember(member: UserSummary) {
       <button
         type="button"
         class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
-        title="Subject settings"
+        title="Space settings"
         :aria-label="`Settings for ${subject.name}`"
         @click="showSettings = true"
       >
@@ -207,7 +221,7 @@ async function removeMember(member: UserSummary) {
       <!-- Member list -->
       <div v-if="loading" class="py-2 text-sm text-ink-muted">Loading members…</div>
       <div v-else-if="members.length === 0" class="py-2 text-sm text-ink-muted">
-        No members yet. Add someone by email to share this subject.
+        No members yet. Add someone by email to share this space.
       </div>
       <ul v-else class="space-y-1.5">
         <li
@@ -231,7 +245,7 @@ async function removeMember(member: UserSummary) {
             class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-40"
             :disabled="removingId === member.id"
             :aria-label="`Remove ${member.email}`"
-            @click="removeMember(member)"
+            @click="askRemoveMember(member)"
           >
             <AppIcon
               :name="removingId === member.id ? 'spinner' : 'trash'"
@@ -256,14 +270,26 @@ async function removeMember(member: UserSummary) {
     <ConfirmModal
       v-if="showDelete"
       :title="`Delete “${subject.name}”?`"
-      message="This permanently deletes the subject and every document, folder and chat inside it. This cannot be undone."
+      message="This permanently deletes the space and every document, folder and chat inside it. This cannot be undone."
       :confirm-phrase="subject.name"
-      confirm-label="Delete subject"
+      confirm-label="Delete space"
       danger
       :loading="deleting"
       :error="deleteError"
       @confirm="confirmDelete"
       @cancel="showDelete = false"
+    />
+
+    <!-- Remove-member confirmation -->
+    <ConfirmModal
+      v-if="pendingRemove"
+      :title="`Remove ${pendingRemove.full_name || pendingRemove.email}?`"
+      message="They will lose access to this space. You can add them again later."
+      confirm-label="Remove"
+      danger
+      :loading="removingId !== null"
+      @confirm="confirmRemoveMember"
+      @cancel="pendingRemove = null"
     />
   </div>
 </template>

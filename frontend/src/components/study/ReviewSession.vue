@@ -21,7 +21,8 @@ const current = ref<Flashcard | null>(null)
 const flipped = ref(false)
 const loading = ref(false)
 const submitting = ref(false)
-const error = ref('')
+const error = ref('') // fatal load error (replaces the session)
+const gradeError = ref('') // transient save error (shown inline, card stays)
 const reviewedCount = ref(0)
 const finished = ref(false)
 
@@ -50,6 +51,7 @@ async function loadBatch() {
 
 function advance() {
   flipped.value = false
+  gradeError.value = ''
   const next = queue.value.shift()
   if (next) {
     current.value = next
@@ -62,6 +64,7 @@ function advance() {
 async function grade(value: ReviewGradeValue) {
   if (!current.value || submitting.value) return
   submitting.value = true
+  gradeError.value = ''
   const cardId = current.value.id
   try {
     await studyApi.submitReview(props.deckId, cardId, value)
@@ -73,7 +76,9 @@ async function grade(value: ReviewGradeValue) {
     }
     advance()
   } catch {
-    error.value = 'Could not save your review.'
+    // Keep the current card visible so the user can retry grading it,
+    // instead of replacing the whole session with a fatal error.
+    gradeError.value = 'Could not save your review. Try again.'
   } finally {
     submitting.value = false
   }
@@ -177,6 +182,14 @@ function sourceLabel(card: Flashcard): string {
       <p class="mt-3 text-center text-xs text-ink-faint">
         <template v-if="!flipped">Press <kbd>Space</kbd> or click to reveal</template>
         <template v-else>How well did you know it?</template>
+      </p>
+
+      <p
+        v-if="gradeError"
+        class="mt-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-center text-xs text-danger"
+        role="alert"
+      >
+        {{ gradeError }}
       </p>
 
       <div v-if="flipped" class="mt-4 grid grid-cols-4 gap-2">

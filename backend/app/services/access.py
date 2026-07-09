@@ -128,7 +128,7 @@ async def get_subject_or_404(
     result = await session.execute(stmt)
     subject = result.scalar_one_or_none()
     if subject is None:
-        raise HTTPException(status_code=404, detail="Subject not found")
+        raise HTTPException(status_code=404, detail="Space not found")
     return subject
 
 
@@ -141,7 +141,7 @@ async def require_subject_access(
     if not await subject_accessible(session, subject, user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have access to this subject",
+            detail="You do not have access to this space",
         )
     return subject
 
@@ -154,7 +154,7 @@ async def require_subject_owner(
     if subject.owner_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the subject owner can perform this action",
+            detail="Only the space owner can perform this action",
         )
     return subject
 
@@ -212,7 +212,7 @@ async def require_folder_in_subject(
     if folder is None or folder.subject_id != subject_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Folder does not belong to this subject",
+            detail="Folder does not belong to this space",
         )
     return folder
 

@@ -18,8 +18,14 @@ const toast = useToast()
 const email = ref('')
 const fullName = ref('')
 const password = ref('')
+const confirmPassword = ref('')
 const error = ref('')
+const passwordError = ref('')
+const confirmError = ref('')
 const submitting = ref(false)
+
+const PASSWORD_MIN = 8
+const PASSWORD_MAX = 128
 
 // Only show the "or" divider + Google button when Google sign-in is configured.
 const googleEnabled = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim().length > 0
@@ -33,9 +39,19 @@ function redirectTarget(): string {
 async function onSubmit() {
   if (submitting.value) return
   error.value = ''
+  passwordError.value = ''
+  confirmError.value = ''
 
-  if (password.value.length < 8) {
-    error.value = 'Password must be at least 8 characters.'
+  if (password.value.length < PASSWORD_MIN) {
+    passwordError.value = `Password must be at least ${PASSWORD_MIN} characters.`
+    return
+  }
+  if (password.value.length > PASSWORD_MAX) {
+    passwordError.value = `Password must be at most ${PASSWORD_MAX} characters.`
+    return
+  }
+  if (confirmPassword.value !== password.value) {
+    confirmError.value = 'Passwords do not match.'
     return
   }
 
@@ -110,13 +126,25 @@ function onGoogleError(message: string) {
         placeholder="At least 8 characters"
         autocomplete="new-password"
         hint="Use 8 or more characters."
+        :error="passwordError"
+        required
+      />
+      <FormField
+        id="register-confirm"
+        v-model="confirmPassword"
+        label="Confirm password"
+        type="password"
+        icon="lock"
+        placeholder="Re-enter your password"
+        autocomplete="new-password"
+        :error="confirmError"
         required
       />
 
       <button
         type="submit"
         class="btn-primary w-full py-2.5 text-sm"
-        :disabled="submitting || !email.trim() || !password"
+        :disabled="submitting || !email.trim() || !password || !confirmPassword"
       >
         <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
         <span>{{ submitting ? 'Creating account…' : 'Create account' }}</span>

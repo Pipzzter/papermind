@@ -10,7 +10,9 @@ import { ApiError } from '@/api/client'
 import GenerateModal from '@/components/study/GenerateModal.vue'
 import GuideReader from '@/components/study/GuideReader.vue'
 import StatusBadge from '@/components/study/StatusBadge.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { useToast } from '@/composables/useToast'
 import type { StudyScope } from '@/types'
 
 const props = defineProps<{ subjectId: number }>()
@@ -20,6 +22,9 @@ const openGuideId = ref<number | null>(null)
 const showModal = ref(false)
 const submitting = ref(false)
 const modalError = ref('')
+const toast = useToast()
+const pendingDelete = ref<{ id: number; title: string } | null>(null)
+const deleting = ref(false)
 
 const guides = computed(() => study.studyFor(props.subjectId).guides)
 
@@ -42,11 +47,21 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
   }
 }
 
-async function remove(id: number) {
+function askRemove(g: { id: number; title: string }) {
+  pendingDelete.value = { id: g.id, title: g.title }
+}
+
+async function confirmRemove() {
+  if (!pendingDelete.value || deleting.value) return
+  deleting.value = true
   try {
-    await study.deleteGuide(props.subjectId, id)
-  } catch {
-    /* leave the list as-is; a refresh will reconcile */
+    await study.deleteGuide(props.subjectId, pendingDelete.value.id)
+    toast.success('Study guide deleted.')
+    pendingDelete.value = null
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Could not delete the guide.')
+  } finally {
+    deleting.value = false
   }
 }
 </script>
@@ -78,7 +93,7 @@ async function remove(id: number) {
       <div>
         <p class="font-medium text-ink">No study guides yet</p>
         <p class="mt-1 text-sm text-ink-muted">
-          Generate one from a subject, folder, or a single document.
+          Generate one from a space, folder, or a single document.
         </p>
       </div>
       <button type="button" class="btn-primary mt-2 px-4 py-2 text-sm" @click="showModal = true">
@@ -115,9 +130,10 @@ async function remove(id: number) {
           <StatusBadge :status="g.status" />
           <button
             type="button"
-            class="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger"
+            class="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-50"
             aria-label="Delete guide"
-            @click="remove(g.id)"
+            :disabled="deleting && pendingDelete?.id === g.id"
+            @click="askRemove(g)"
           >
             <AppIcon name="trash" class="h-4 w-4" />
           </button>
@@ -135,6 +151,17 @@ async function remove(id: number) {
       :error="modalError"
       @close="showModal = false"
       @submit="onGenerate"
+    />
+
+    <ConfirmModal
+      v-if="pendingDelete"
+      title="Delete study guide?"
+      :message="`“${pendingDelete.title}” will be permanently deleted. This can’t be undone.`"
+      confirm-label="Delete"
+      danger
+      :loading="deleting"
+      @confirm="confirmRemove"
+      @cancel="pendingDelete = null"
     />
   </div>
 </template>

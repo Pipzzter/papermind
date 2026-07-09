@@ -4,8 +4,14 @@
  * optional-name field, the shared ScopePicker, a slot for per-type options
  * (question count, card count, …), and Generate/Cancel actions. Emits the chosen
  * scope + name on submit; the parent performs the actual create call.
+ *
+ * Built on <AppModal> so it gets a focus trap, Esc-to-close, backdrop click,
+ * body-scroll lock, and focus restore for free. While `submitting`, the dialog
+ * is persistent (Esc/backdrop/✕/Cancel are all disabled) so the create can't be
+ * dismissed mid-flight.
  */
 import { ref, watch } from 'vue'
+import AppModal from '@/components/ui/AppModal.vue'
 import ScopePicker from '@/components/study/ScopePicker.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import type { StudyScope } from '@/types'
@@ -39,74 +45,65 @@ watch(
 )
 
 function submit() {
+  if (props.submitting) return
   emit('submit', { scope: scope.value, name: name.value.trim() })
+}
+
+function close() {
+  if (props.submitting) return
+  emit('close')
 }
 </script>
 
 <template>
-  <transition
-    enter-active-class="transition duration-150 ease-out"
-    enter-from-class="opacity-0"
-    enter-to-class="opacity-100"
-    leave-active-class="transition duration-100 ease-in"
-    leave-from-class="opacity-100"
-    leave-to-class="opacity-0"
+  <AppModal
+    v-if="open"
+    :title="title"
+    :persistent="submitting"
+    :hide-close="submitting"
+    @close="close"
   >
-    <div
-      v-if="open"
-      class="fixed inset-0 z-50 grid place-items-center bg-canvas/70 p-4 backdrop-blur-sm"
-      @click.self="emit('close')"
-    >
-      <div class="card w-full max-w-lg p-6 shadow-elevated">
-        <div class="mb-4 flex items-center justify-between">
-          <h2 class="text-lg font-semibold text-ink">{{ title }}</h2>
-          <button
-            type="button"
-            class="rounded-lg p-1 text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
-            aria-label="Close"
-            @click="emit('close')"
-          >
-            <AppIcon name="close" class="h-5 w-5" />
-          </button>
-        </div>
-
-        <div class="space-y-4">
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-ink-muted">
-              {{ nameLabel }}
-              <span class="text-ink-faint">(optional)</span>
-            </label>
-            <input
-              v-model="name"
-              type="text"
-              :placeholder="namePlaceholder"
-              class="w-full rounded-xl border border-line bg-surface-soft px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
-            />
-          </div>
-
-          <ScopePicker :subject-id="subjectId" v-model:scope="scope" />
-
-          <slot name="options" />
-
-          <p v-if="error" class="text-sm text-danger">{{ error }}</p>
-        </div>
-
-        <div class="mt-6 flex justify-end gap-2">
-          <button type="button" class="btn-ghost px-4 py-2 text-sm" @click="emit('close')">
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="btn-primary px-4 py-2 text-sm"
-            :disabled="submitting"
-            @click="submit"
-          >
-            <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
-            <AppIcon v-else name="sparkles" class="h-4 w-4" />
-            Generate
-          </button>
-        </div>
+    <div class="space-y-4">
+      <div>
+        <label class="mb-1.5 block text-xs font-medium text-ink-muted">
+          {{ nameLabel }}
+          <span class="text-ink-faint">(optional)</span>
+        </label>
+        <input
+          v-model="name"
+          type="text"
+          :placeholder="namePlaceholder"
+          :disabled="submitting"
+          class="w-full rounded-xl border border-line bg-surface-soft px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none disabled:opacity-50"
+        />
       </div>
+
+      <ScopePicker :subject-id="subjectId" v-model:scope="scope" />
+
+      <slot name="options" />
+
+      <p v-if="error" class="text-sm text-danger">{{ error }}</p>
     </div>
-  </transition>
+
+    <template #footer>
+      <button
+        type="button"
+        class="btn-ghost px-4 py-2.5 text-sm"
+        :disabled="submitting"
+        @click="close"
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn-primary px-4 py-2.5 text-sm"
+        :disabled="submitting"
+        @click="submit"
+      >
+        <AppIcon v-if="submitting" name="spinner" class="h-4 w-4 animate-spin" />
+        <AppIcon v-else name="sparkles" class="h-4 w-4" />
+        Generate
+      </button>
+    </template>
+  </AppModal>
 </template>

@@ -43,7 +43,7 @@ async function load() {
     folders.value = f.folders
     documents.value = d.documents
   } catch {
-    error.value = 'Could not load folders/documents for this subject.'
+    error.value = 'Could not load folders/documents for this space.'
   } finally {
     loading.value = false
   }
@@ -113,7 +113,7 @@ const folderOptions = computed(() => {
           "
           @click="kind = opt"
         >
-          {{ opt === 'subject' ? 'Whole subject' : opt }}
+          {{ opt === 'subject' ? 'Whole space' : opt }}
         </button>
       </div>
     </div>
@@ -133,7 +133,7 @@ const folderOptions = computed(() => {
           <option v-for="o in folderOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
         </select>
         <p v-if="folderOptions.length === 0" class="mt-1 text-xs text-ink-muted">
-          This subject has no folders.
+          This space has no folders.
         </p>
       </div>
 
@@ -148,7 +148,7 @@ const folderOptions = computed(() => {
           </option>
         </select>
         <p v-if="readyDocuments.length === 0" class="mt-1 text-xs text-ink-muted">
-          No fully-processed documents in this subject yet.
+          No fully-processed documents in this space yet.
         </p>
       </div>
     </template>

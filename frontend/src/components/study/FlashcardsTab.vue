@@ -10,7 +10,9 @@ import { ApiError } from '@/api/client'
 import GenerateModal from '@/components/study/GenerateModal.vue'
 import ReviewSession from '@/components/study/ReviewSession.vue'
 import StatusBadge from '@/components/study/StatusBadge.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { useToast } from '@/composables/useToast'
 import type { StudyScope } from '@/types'
 
 const props = defineProps<{ subjectId: number }>()
@@ -21,6 +23,9 @@ const showModal = ref(false)
 const submitting = ref(false)
 const modalError = ref('')
 const maxCards = ref(30)
+const toast = useToast()
+const pendingDelete = ref<{ id: number; name: string } | null>(null)
+const deleting = ref(false)
 
 const decks = computed(() => study.studyFor(props.subjectId).decks)
 
@@ -42,11 +47,21 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
   }
 }
 
-async function remove(id: number) {
+function askRemove(d: { id: number; name: string }) {
+  pendingDelete.value = { id: d.id, name: d.name }
+}
+
+async function confirmRemove() {
+  if (!pendingDelete.value || deleting.value) return
+  deleting.value = true
   try {
-    await study.deleteDeck(props.subjectId, id)
-  } catch {
-    /* ignore */
+    await study.deleteDeck(props.subjectId, pendingDelete.value.id)
+    toast.success('Flashcard deck deleted.')
+    pendingDelete.value = null
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Could not delete the deck.')
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -129,9 +144,10 @@ async function closeReview() {
           </button>
           <button
             type="button"
-            class="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger"
+            class="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-50"
             aria-label="Delete deck"
-            @click="remove(d.id)"
+            :disabled="deleting && pendingDelete?.id === d.id"
+            @click="askRemove(d)"
           >
             <AppIcon name="trash" class="h-4 w-4" />
           </button>
@@ -166,5 +182,16 @@ async function closeReview() {
         </div>
       </template>
     </GenerateModal>
+
+    <ConfirmModal
+      v-if="pendingDelete"
+      title="Delete flashcard deck?"
+      :message="`“${pendingDelete.name}” and all its cards will be permanently deleted. This can’t be undone.`"
+      confirm-label="Delete"
+      danger
+      :loading="deleting"
+      @confirm="confirmRemove"
+      @cancel="pendingDelete = null"
+    />
   </div>
 </template>

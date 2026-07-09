@@ -398,3 +398,21 @@ export interface ReviewNextResponse {
 /** SM-2 grade: 0=Again, 3=Hard, 4=Good, 5=Easy. */
 export type ReviewGradeValue = 0 | 3 | 4 | 5
 
+// ===========================================================================
+// --- v3 (S0): shared ---
+// New shapes introduced by the v3 collaborative-platform work. Wave-1 sessions
+// (invites/profiles/attribution) build against these; see CONTRACTS C3/C8.
+// ===========================================================================
+/**
+ * The ONLY user shape allowed on shared / public surfaces (DECISIONS D5): it
+ * deliberately carries **no email**. Mirrors the backend `UserRef`
+ * (schemas/user.py, added Session 2). Consumed by UserChip, per-document
+ * uploader chips, member avatar stacks, and activity-feed actors.
+ */
+export interface UserRef {
+  id: number
+  username: string | null
+  full_name: string | null
+  avatar_url: string | null
+}
+

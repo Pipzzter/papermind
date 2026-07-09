@@ -36,6 +36,9 @@ class UserService:
             email=EmailStr(payload.email),
             hashed_password=password_value,
             full_name=payload.full_name,
+            # Already normalized + format-validated by the UserCreate schema
+            # validator; None when the user didn't pick a handle at registration.
+            username=payload.username,
             is_admin=is_admin,
         )
         self.session.add(user)

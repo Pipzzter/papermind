@@ -8,6 +8,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentAdmin, CurrentUser
@@ -18,8 +19,15 @@ from app.schemas.user import (
     GeminiKeyReveal,
     GeminiKeyStatus,
     GeminiKeyUpdate,
+    UsernameAvailability,
+    UsernameUpdate,
     UserProfile,
     UserSummary,
+)
+from app.services.username import (
+    UsernameError,
+    is_username_taken,
+    validate_username,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,17 +57,79 @@ def _validate_gemini_key_sync(api_key: str) -> None:
     next(iter(client.models.list()), None)
 
 
-@router.get("/me", response_model=UserProfile)
-async def get_me(user: CurrentUser) -> UserProfile:
-    """Return the authenticated user's profile + whether a Gemini key is set."""
+def _profile(user: User) -> UserProfile:
+    """Build the profile response for ``user`` (single source of shape)."""
     return UserProfile(
         id=user.id,
         email=user.email,
         full_name=user.full_name,
+        username=user.username,
         avatar_url=user.avatar_url,
         has_gemini_key=bool(user.gemini_api_key_encrypted),
         is_admin=bool(user.is_admin),
     )
+
+
+@router.get("/me", response_model=UserProfile)
+async def get_me(user: CurrentUser) -> UserProfile:
+    """Return the authenticated user's profile + whether a Gemini key is set."""
+    return _profile(user)
+
+
+@router.get("/username-available", response_model=UsernameAvailability)
+async def username_available(
+    u: str,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+) -> UsernameAvailability:
+    """Live availability/validity check for a candidate handle (picker UI).
+
+    ``valid`` reflects the format/reserved rules; ``available`` is whether it is
+    free (the caller's own current handle reads as available to them). This is a
+    convenience for inline feedback — the authoritative checks still run on
+    ``PUT /users/me/username`` (422 bad, 409 taken).
+    """
+    try:
+        normalized = validate_username(u)
+    except UsernameError:
+        return UsernameAvailability(available=False, valid=False)
+    taken = await is_username_taken(session, normalized, exclude_user_id=user.id)
+    return UsernameAvailability(available=not taken, valid=True)
+
+
+@router.put("/me/username", response_model=UserProfile)
+async def set_username(
+    payload: UsernameUpdate,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+) -> UserProfile:
+    """Set (or change) the caller's URL handle.
+
+    The body is format/reserved-validated by the ``UsernameUpdate`` schema (422 on
+    a bad or reserved value); here we enforce uniqueness (409 if another user
+    already holds it) and persist. Returns the updated profile.
+    """
+    # payload.username is already normalized + validated by UsernameUpdate.
+    if await is_username_taken(session, payload.username, exclude_user_id=user.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That username is taken",
+        )
+    user.username = payload.username
+    session.add(user)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # A concurrent set of the same handle between the check and commit trips
+        # the unique index; map it to a clean 409 instead of a 500.
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That username is taken",
+        ) from exc
+    await session.refresh(user)
+    logger.info("Set username for user_id=%s", user.id)
+    return _profile(user)
 
 
 @router.put("/me/gemini-key", response_model=GeminiKeyStatus)

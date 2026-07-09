@@ -1,6 +1,8 @@
 from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.services.username import validate_username
 
 
 class UserBase(BaseModel):
@@ -17,6 +19,20 @@ class UserCreate(UserBase):
     # Enforce a minimum password length (8) and a sane maximum (128) to resist
     # trivially weak passwords while capping hashing cost / abuse.
     password: PasswordStr
+    # Optional URL handle chosen at registration. Password users pick one here;
+    # Google/legacy users omit it (None) and are gated to a "choose username"
+    # page app-side. A blank value is treated as "not provided" (-> None); a
+    # non-blank value is format/reserved-validated (uniqueness is checked in the
+    # register service, which maps a collision to a 409).
+    username: Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        # Raises UsernameError (a ValueError) -> 422 on bad format / reserved.
+        return validate_username(v)
 
 
 class UserRead(UserBase):
@@ -35,11 +51,42 @@ class UserProfile(BaseModel):
     id: int
     email: EmailStr
     full_name: Optional[str] = None
+    # URL handle. Null until the user picks one (Google/legacy users are gated to
+    # a "choose username" page; the frontend router redirects on a null value).
+    username: Optional[str] = None
     # Profile picture URL (Google users get Google's picture; null otherwise —
     # the frontend renders the user's initial via UserAvatar when null).
     avatar_url: Optional[str] = None
     has_gemini_key: bool
     is_admin: bool = False
+
+
+class UsernameUpdate(BaseModel):
+    """Request body for PUT /users/me/username.
+
+    ``username`` is format/reserved-validated by the shared ``validate_username``
+    helper (a bad value raises here -> 422); uniqueness is enforced by the router
+    (a collision -> 409).
+    """
+
+    username: str
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, v: str) -> str:
+        return validate_username(v)
+
+
+class UsernameAvailability(BaseModel):
+    """Response for GET /users/username-available.
+
+    ``valid`` is whether the candidate passes the format/reserved rules;
+    ``available`` is whether it is free (excluding the caller's own current
+    handle). ``available`` is only meaningful when ``valid`` is True.
+    """
+
+    available: bool
+    valid: bool
 
 
 class UserSummary(BaseModel):

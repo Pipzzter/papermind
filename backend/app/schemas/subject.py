@@ -63,6 +63,10 @@ class SubjectResponse(SubjectBase):
     is_owner: bool = False
     member_count: int = 0
     is_subscribed: bool = False
+    # The owner's URL handle, used to build owner-scoped space links
+    # (``/chat/<owner_username>/<slug>``). Null when the space has no owner
+    # (owner deleted -> ON DELETE SET NULL) or the owner hasn't picked a handle.
+    owner_username: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

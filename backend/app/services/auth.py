@@ -10,6 +10,7 @@ from app.models import user as user_models
 from app.schemas.auth import Token
 from app.schemas.user import UserCreate, UserRead
 from app.services.user import UserService
+from app.services.username import is_username_taken
 from fastapi import HTTPException, status
 from pydantic.v1 import EmailStr
 from sqlalchemy import select
@@ -172,6 +173,17 @@ class AuthService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Email already registered",
             )
+        # ``payload.username`` is already normalized + format-validated (or None)
+        # by the UserCreate schema. Reject a duplicate handle up front; the unique
+        # index on ``users.username`` is the backstop for the concurrent race.
+        if payload.username is not None and await is_username_taken(
+            self.session, payload.username
+        ):
+            logger.warning("Registration attempt with taken username")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That username is taken",
+            )
         hashed_password = get_password_hash(payload.password)
         try:
             return await self.user_service.create_user(
@@ -180,15 +192,24 @@ class AuthService:
                 is_admin=_is_admin_email(str(payload.email)),
             )
         except IntegrityError as exc:
-            # A concurrent request may have inserted the same email between the
-            # existence check above and this commit; the unique constraint on
-            # ``users.email`` turns that race into a clean 409 instead of a 500.
+            # A concurrent request raced us on a UNIQUE column (email or username)
+            # between the checks above and this commit; ``create_user`` already
+            # rolled back. Disambiguate via the email so the 409 message is
+            # accurate instead of a 500.
             logger.warning(
-                "Race on registration for email %s (unique violation)", payload.email
+                "Race on registration for %s (unique violation)", payload.email
             )
+            if (
+                await self.user_service.get_by_email(str(payload.email))
+                is not None
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email already registered",
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Email already registered",
+                detail="That username is taken",
             ) from exc
 
     async def create_password_reset_token(self, email: str) -> Optional[str]:

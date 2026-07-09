@@ -217,6 +217,86 @@ async def test_duplicate_slug_returns_409(async_client: AsyncClient):
 
 
 # --------------------------------------------------------------------------- #
+# Per-owner slug uniqueness (owner-scoped URLs)
+# --------------------------------------------------------------------------- #
+
+
+async def test_two_owners_can_create_the_same_slug(async_client: AsyncClient):
+    """Slugs are unique PER OWNER: two different users may each own 'biology'."""
+    token_a = await _register_and_token(async_client, "owner-a@slug.com")
+    token_b = await _register_and_token(async_client, "owner-b@slug.com")
+    body = {"name": "Biology", "slug": "biology", "is_global": False}
+    a = await async_client.post(
+        "/api/v1/subjects/", json=body, headers={"Authorization": f"Bearer {token_a}"}
+    )
+    b = await async_client.post(
+        "/api/v1/subjects/", json=body, headers={"Authorization": f"Bearer {token_b}"}
+    )
+    assert a.status_code == status.HTTP_201_CREATED, a.text
+    assert b.status_code == status.HTTP_201_CREATED, b.text
+    assert a.json()["slug"] == b.json()["slug"] == "biology"
+    assert a.json()["id"] != b.json()["id"]
+
+
+async def test_same_owner_same_slug_returns_409(async_client: AsyncClient):
+    token = await _register_and_token(async_client, "same-owner@slug.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    body = {"name": "Biology", "slug": "biology"}
+    first = await async_client.post("/api/v1/subjects/", json=body, headers=headers)
+    assert first.status_code == status.HTTP_201_CREATED
+    second = await async_client.post("/api/v1/subjects/", json=body, headers=headers)
+    assert second.status_code == status.HTTP_409_CONFLICT
+    assert second.json()["detail"] == "You already have a space with this URL slug"
+
+
+async def test_owner_username_present_in_create_and_list(async_client: AsyncClient):
+    # Register a user WITH a handle, then create a space owned by them.
+    reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "handle-owner@slug.com", "password": "secretpw", "username": "prof-x"},
+    )
+    assert reg.status_code == status.HTTP_201_CREATED, reg.text
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    created = await async_client.post(
+        "/api/v1/subjects/", json={"name": "Genetics", "slug": "genetics"}, headers=headers
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    assert created.json()["owner_username"] == "prof-x"
+
+    listed = await async_client.get("/api/v1/subjects/", headers=headers)
+    by_slug = {s["slug"]: s for s in listed.json()["subjects"]}
+    assert by_slug["genetics"]["owner_username"] == "prof-x"
+
+
+async def test_owner_username_in_public_list(async_client: AsyncClient):
+    reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "pub-owner@slug.com", "password": "secretpw", "username": "publisher"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    await async_client.post(
+        "/api/v1/subjects/",
+        json={"name": "Astro", "slug": "astro", "is_global": True},
+        headers=headers,
+    )
+    listed = await async_client.get("/api/v1/subjects/public", headers=headers)
+    by_slug = {s["slug"]: s for s in listed.json()["subjects"]}
+    assert by_slug["astro"]["owner_username"] == "publisher"
+
+
+async def test_owner_username_null_when_owner_has_no_handle(async_client: AsyncClient):
+    # A user who registered without a handle -> owner_username is null on their spaces.
+    token = await _register_and_token(async_client, "no-handle-owner@slug.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = await async_client.post(
+        "/api/v1/subjects/", json={"name": "NH", "slug": "no-handle"}, headers=headers
+    )
+    assert created.status_code == status.HTTP_201_CREATED
+    assert created.json()["owner_username"] is None
+
+
+# --------------------------------------------------------------------------- #
 # DELETE cascades + removes files
 # --------------------------------------------------------------------------- #
 

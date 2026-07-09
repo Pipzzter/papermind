@@ -62,6 +62,7 @@ def _to_response(
     member_count: int,
     user: User,
     is_subscribed: bool = False,
+    owner_username: str | None = None,
 ) -> SubjectResponse:
     is_owner = subject.owner_id == user.id
     return SubjectResponse(
@@ -76,7 +77,23 @@ def _to_response(
         member_count=member_count,
         # Subscribed = an explicit (non-owner) member of the subject.
         is_subscribed=is_subscribed and not is_owner,
+        # The owner's handle, used to build owner-scoped space URLs. List
+        # endpoints pass it via a join; single-subject endpoints resolve it from
+        # the current user (owner) or a small lookup (foreign owner).
+        owner_username=owner_username,
     )
+
+
+async def _owner_username(
+    session: AsyncSession, owner_id: int | None
+) -> str | None:
+    """Fetch a subject owner's handle by id (None when unowned/handle unset)."""
+    if owner_id is None:
+        return None
+    result = await session.execute(
+        select(User.username).where(User.id == owner_id)
+    )
+    return result.scalar_one_or_none()
 
 
 def _document_count_subquery():
@@ -133,10 +150,14 @@ async def list_subjects(
             func.coalesce(doc_counts.c.document_count, 0),
             func.coalesce(member_counts.c.member_count, 0),
             my_membership.c.subject_id.isnot(None),
+            User.username,
         )
         .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
         .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
         .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
+        # Join the owner so each row carries its handle (owner-scoped URLs)
+        # without a per-row lookup. Outer join: an unowned space still lists.
+        .outerjoin(User, User.id == Subject.owner_id)
         .where(
             (Subject.owner_id == user.id)
             | (my_membership.c.subject_id.isnot(None))
@@ -151,8 +172,9 @@ async def list_subjects(
             member_count=member_count,
             user=user,
             is_subscribed=is_member,
+            owner_username=owner_username,
         )
-        for subject, doc_count, member_count, is_member in result.all()
+        for subject, doc_count, member_count, is_member, owner_username in result.all()
     ]
 
     return SubjectListResponse(subjects=subjects)
@@ -188,10 +210,13 @@ async def list_public_subjects(
             func.coalesce(doc_counts.c.document_count, 0),
             func.coalesce(member_counts.c.member_count, 0),
             my_membership.c.subject_id.isnot(None),
+            User.username,
         )
         .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
         .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
         .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
+        # Owner handle for owner-scoped URLs (single query, no per-row lookup).
+        .outerjoin(User, User.id == Subject.owner_id)
         .where(Subject.is_global.is_(True))
         .order_by(Subject.name)
     )
@@ -203,8 +228,9 @@ async def list_public_subjects(
             member_count=member_count,
             user=user,
             is_subscribed=is_member,
+            owner_username=owner_username,
         )
-        for subject, doc_count, member_count, is_member in result.all()
+        for subject, doc_count, member_count, is_member, owner_username in result.all()
     ]
 
     return SubjectListResponse(subjects=subjects)
@@ -224,13 +250,17 @@ async def create_subject(
     """
     ensure_can_set_global(user, data.is_global)
 
+    # Slugs are unique PER OWNER (uq_subjects_owner_slug): a different user may
+    # own a space with the same slug, so scope the collision check to this user.
     existing = await session.execute(
-        select(Subject).where(Subject.slug == data.slug)
+        select(Subject).where(
+            Subject.owner_id == user.id, Subject.slug == data.slug
+        )
     )
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A space with this URL slug already exists",
+            detail="You already have a space with this URL slug",
         )
 
     subject = Subject(
@@ -244,17 +274,23 @@ async def create_subject(
     try:
         await session.commit()
     except IntegrityError as exc:
-        # Two concurrent creates can pass the existence check above and race to
-        # insert the same slug; the unique constraint turns that into a 409.
+        # Two concurrent creates by this user can pass the check above and race to
+        # insert the same (owner_id, slug); the composite unique turns that into
+        # a 409.
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A space with this URL slug already exists",
+            detail="You already have a space with this URL slug",
         ) from exc
     await session.refresh(subject)
 
     return _to_response(
-        subject, document_count=0, member_count=0, user=user
+        subject,
+        document_count=0,
+        member_count=0,
+        user=user,
+        # Owner is the creating user, so its handle needs no extra lookup.
+        owner_username=user.username,
     )
 
 
@@ -308,6 +344,8 @@ async def update_subject(
         user=user,
         # Owner is never a subscriber; _to_response also forces this off for owners.
         is_subscribed=False,
+        # require_subject_owner guarantees the caller is the owner.
+        owner_username=user.username,
     )
 
 
@@ -356,7 +394,13 @@ async def get_subject(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Get a single accessible subject by slug (404 if missing, 403 if no access)."""
+    """Get a single accessible subject by slug (404 if missing, 403 if no access).
+
+    NOTE: with per-owner slugs a bare slug is no longer globally unique;
+    ``require_subject_access`` returns the first match. This endpoint is not used
+    by the frontend (resolution is client-side by owner + slug); it is retained
+    for API completeness and simply returns any accessible space with that slug.
+    """
     subject = await require_subject_access(session, slug=slug, user=user)
     return _to_response(
         subject,
@@ -364,6 +408,7 @@ async def get_subject(
         member_count=await _member_count(session, subject.id),
         user=user,
         is_subscribed=await is_subject_member(session, subject.id, user.id),
+        owner_username=await _owner_username(session, subject.owner_id),
     )
 
 

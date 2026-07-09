@@ -11,6 +11,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import AlertBanner from '@/components/ui/AlertBanner.vue'
 import SubjectSettingsModal from './SubjectSettingsModal.vue'
 import ConfirmModal from '@/components/ui/ConfirmModal.vue'
+import InviteManagerModal from './InviteManagerModal.vue'
 
 const props = defineProps<{ subject: Subject }>()
 
@@ -31,6 +32,9 @@ const adding = ref(false)
 const error = ref('')
 const removingId = ref<number | null>(null)
 const pendingRemove = ref<UserSummary | null>(null)
+
+// --- Invite links (owner-minted shareable join links) ---
+const showInvites = ref(false)
 
 // --- Subject settings (edit) + delete (type-to-confirm) ---
 const showSettings = ref(false)
@@ -179,6 +183,29 @@ async function confirmRemoveMember() {
       </button>
       <button
         type="button"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
+        title="Invite link"
+        :aria-label="`Create an invite link for ${subject.name}`"
+        @click="showInvites = true"
+      >
+        <!-- Chain-link glyph (no shared icon exists for this yet). -->
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="h-4 w-4"
+          aria-hidden="true"
+        >
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>
+        <span class="hidden sm:inline">Invite link</span>
+      </button>
+      <button
+        type="button"
         class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-muted transition-colors hover:bg-surface-soft hover:text-ink"
         title="Space settings"
         :aria-label="`Settings for ${subject.name}`"
@@ -256,6 +283,13 @@ async function confirmRemoveMember() {
         </li>
       </ul>
     </div>
+
+    <!-- Invite-link manager (create / list / revoke shareable join links) -->
+    <InviteManagerModal
+      v-if="showInvites"
+      :subject="subject"
+      @close="showInvites = false"
+    />
 
     <!-- Subject settings (rename / description / publish + delete launcher) -->
     <SubjectSettingsModal

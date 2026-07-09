@@ -39,6 +39,10 @@ import type {
   Flashcard,
   ReviewNextResponse,
   ReviewGradeValue,
+  // --- v3 (S1): invites ---
+  InviteInfo,
+  InvitePreview,
+  InviteAcceptResponse,
 } from '@/types'
 
 export const authApi = {
@@ -191,6 +195,44 @@ export const subjectsApi = {
   },
   async removeMember(subjectId: number, userId: number): Promise<void> {
     return api.delete<void>(`/subjects/${subjectId}/members/${userId}`)
+  },
+}
+
+// --- v3 (S1): invites ------------------------------------------------------
+// Invite-link API (CONTRACTS C2). Owner side: create/list/revoke a space's
+// links; invitee side: preview (public — the client attaches the token when
+// present, but the backend treats missing/invalid as guest, never 401) and
+// accept. Session 2 adds its OWN region elsewhere — keep this block self-contained.
+export const invitesApi = {
+  /** Mint a new invite link for an owned space (owner only). 201 → InviteInfo. */
+  async create(
+    subjectId: number,
+    body: { expires_in_days?: number | null; max_uses?: number | null } = {},
+  ): Promise<InviteInfo> {
+    return api.post<InviteInfo>(`/subjects/${subjectId}/invites`, body)
+  },
+  /** List a space's ACTIVE links, newest first (owner only). */
+  async list(subjectId: number): Promise<InviteInfo[]> {
+    return api.get<InviteInfo[]>(`/subjects/${subjectId}/invites`)
+  },
+  /** Revoke a link (owner only). Idempotent; 204. */
+  async revoke(subjectId: number, inviteId: number): Promise<void> {
+    return api.delete<void>(`/subjects/${subjectId}/invites/${inviteId}`)
+  },
+  /**
+   * Public preview of a link by token (guests + authed). 404 for an unknown
+   * token. `already_member` is false for guests / signed-in non-members.
+   */
+  async preview(token: string): Promise<InvitePreview> {
+    return api.get<InvitePreview>(`/invites/${encodeURIComponent(token)}`)
+  },
+  /**
+   * Accept an invite (auth required). Idempotent for owner/existing members
+   * (`already_member: true`). Rejects with an ApiError on 404 (unknown) or 410
+   * (revoked/expired/exhausted).
+   */
+  async accept(token: string): Promise<InviteAcceptResponse> {
+    return api.post<InviteAcceptResponse>(`/invites/${encodeURIComponent(token)}/accept`)
   },
 }
 

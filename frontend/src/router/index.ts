@@ -30,10 +30,13 @@ const router = createRouter({
       meta: { public: true, title: 'Reset password' },
     },
     {
+      // Dual-mode landing/dashboard (DECISIONS D7): `open` routes render for
+      // BOTH guests and authed users. HomePage switches guest -> landing (S3) /
+      // authed -> dashboard (S5); until then the existing hero is the interim view.
       path: '/',
       name: 'home',
       component: () => import('@/pages/HomePage.vue'),
-      meta: { title: 'Home' },
+      meta: { open: true, title: 'Home' },
     },
     {
       path: '/library',
@@ -91,9 +94,15 @@ const router = createRouter({
 
 /**
  * Global auth guard.
- * - Unauthenticated users are redirected to /login for any non-public route
- *   (carrying the intended path in ?redirect so we can return after login).
- * - Authenticated users who hit /login or /register are bounced to '/'.
+ * - `meta.open` routes (`/`, `/join/:token`) render for BOTH guests and authed
+ *   users: the guard skips the guest->login and authed->home bounces for them
+ *   (DECISIONS D7). The username gate STILL applies to authed users on open
+ *   routes (guests are untouched — the gate requires `isAuthenticated`), so an
+ *   invited new user picks a handle first and returns via `?redirect`.
+ * - Unauthenticated users are redirected to /login for any non-public,
+ *   non-open route (carrying the intended path in ?redirect).
+ * - Authenticated users who hit a `meta.public` route (/login, /register) are
+ *   bounced to '/'.
  * - Authenticated users without a username are gated to /choose-username before
  *   any non-public route (see usernameGateRedirect); users who already have one
  *   are bounced off /choose-username.
@@ -101,20 +110,26 @@ const router = createRouter({
 router.beforeEach((to) => {
   const auth = useAuthStore()
   const isPublic = to.meta.public === true
+  const isOpen = to.meta.open === true
 
   // The 404 page renders for everyone (never redirect an unknown URL to
   // /login or /home — show the themed not-found instead).
   if (to.name === 'not-found') return true
 
-  if (!auth.isAuthenticated && !isPublic) {
-    return { name: 'login', query: { redirect: to.fullPath } }
-  }
+  // Open routes bypass BOTH access bounces (but not the username gate below).
+  if (!isOpen) {
+    if (!auth.isAuthenticated && !isPublic) {
+      return { name: 'login', query: { redirect: to.fullPath } }
+    }
 
-  if (auth.isAuthenticated && isPublic) {
-    return { name: 'home' }
+    if (auth.isAuthenticated && isPublic) {
+      return { name: 'home' }
+    }
   }
 
   // Username gate (only once the profile has loaded; see usernameGate.ts).
+  // Applies to authed users everywhere except public routes; on open routes it
+  // still fires for authed-without-handle users but never for guests.
   const gate = usernameGateRedirect({
     isAuthenticated: auth.isAuthenticated,
     userLoaded: auth.user !== null,

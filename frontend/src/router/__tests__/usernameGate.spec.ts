@@ -52,4 +52,39 @@ describe('usernameGateRedirect', () => {
   it('passes through a user with a handle on a normal route', () => {
     expect(usernameGateRedirect(ctx({ username: 'ada', routeName: 'home' }))).toBeNull()
   })
+
+  // --- v3 (S0): open routes (meta.open) — DECISIONS D7 / CONTRACTS C6 ---
+  // Open routes (`/`, `/join/:token`) are non-public, so the gate still applies
+  // to authed-without-handle users, but never to guests.
+  it('gates an authed handle-less user on an open route (e.g. /join), preserving the redirect', () => {
+    const r = usernameGateRedirect(
+      ctx({ username: null, isPublic: false, routeName: 'join', fullPath: '/join/abc123' }),
+    )
+    expect(r).toEqual({ name: 'choose-username', query: { redirect: '/join/abc123' } })
+  })
+
+  it('does not gate a GUEST on an open route (open routes render for logged-out users)', () => {
+    expect(
+      usernameGateRedirect(
+        ctx({ isAuthenticated: false, isPublic: false, routeName: 'home', fullPath: '/' }),
+      ),
+    ).toBeNull()
+  })
+
+  it('passes an authed user WITH a handle through an open route', () => {
+    expect(
+      usernameGateRedirect(ctx({ username: 'ada', isPublic: false, routeName: 'home' })),
+    ).toBeNull()
+  })
+
+  // Public routes (login/register) keep today's behavior: the gate never fires
+  // for them (the guard bounces an authed user to home instead). Guarding both
+  // metas (open vs public) is what keeps `/` open while `/login` still bounces.
+  it('never gates a public route even for a handle-less authed user', () => {
+    expect(
+      usernameGateRedirect(
+        ctx({ username: null, isPublic: true, routeName: 'login', fullPath: '/login' }),
+      ),
+    ).toBeNull()
+  })
 })

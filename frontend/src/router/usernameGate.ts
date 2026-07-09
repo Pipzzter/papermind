@@ -10,6 +10,11 @@
  *
  * The guard only acts once `auth.user` has loaded (`userLoaded`); before that we
  * let navigation proceed and re-check on the next navigation (bootstrap races).
+ *
+ * `meta.open` routes (`/`, `/join/:token`) are NOT public, so this gate still
+ * fires for an authed-but-handle-less user on them (they pick a handle, then
+ * return via the preserved `?redirect`). Guests are never gated (the first check
+ * requires `isAuthenticated`), so open routes still render for logged-out users.
  */
 export interface GateContext {
   isAuthenticated: boolean

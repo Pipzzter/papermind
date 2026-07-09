@@ -67,8 +67,6 @@ html[data-theme="dark"] {
   --color-accent: var(--pm-accent);           --color-accent-strong: var(--pm-accent-strong);
   --color-accent-soft: var(--pm-accent-soft); --color-accent-ink: var(--pm-accent-ink);
   --color-amber: var(--pm-amber);             --color-amber-strong: var(--pm-amber-strong);
-  --color-violet: var(--pm-amber);            /* legacy alias — Session 3 removes usages */
-  --color-violet-strong: var(--pm-amber-strong); /* legacy alias */
   --color-success: var(--pm-success);         --color-success-soft: var(--pm-success-soft);
   --color-danger: var(--pm-danger);           --color-warn: var(--pm-warn);
 
@@ -185,19 +183,6 @@ html[data-theme="dark"] {
   }
   .scroll-thin::-webkit-scrollbar-thumb:hover {
     background-color: var(--color-ink-faint);
-  }
-
-  /* Gradient text helper — re-based warm (ink -> accent). */
-  .text-gradient {
-    background: linear-gradient(
-      100deg,
-      var(--color-ink) 0%,
-      var(--color-accent-ink) 55%,
-      var(--color-accent) 100%
-    );
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
   }
 
   /* Warm accent gradient (amber -> coral); used for logo/avatar tiles + hero accents. */

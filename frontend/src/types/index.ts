@@ -193,6 +193,23 @@ export interface ConversationDetail {
   messages: MessageInfo[]
 }
 
+// --- Session 4: global conversation list (CONTRACTS C6 / C8) ----------------
+/**
+ * One row of the caller's cross-space conversation list, returned by
+ * GET /chat/conversations and shown in the ChatGPT-style left sidebar.
+ * `subject_name` provides the space-name subtitle; `updated_at` is derived
+ * server-side from the latest message time (falling back to `created_at`) and
+ * drives the recency grouping (Today / Previous 7 days / Older).
+ */
+export interface ConversationSummary {
+  id: number
+  subject_id: number
+  subject_name: string
+  title: string | null
+  created_at: string
+  updated_at: string
+}
+
 // ===========================================================================
 // Study tools (guides, quizzes, flashcards) — see backend app/schemas/study.py
 // ===========================================================================

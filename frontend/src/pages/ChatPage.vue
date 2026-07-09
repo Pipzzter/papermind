@@ -1,31 +1,33 @@
 <script setup lang="ts">
 /**
- * ChatPage — orchestrator for the study-chat experience.
+ * ChatPage — the ChatGPT-style study-chat experience (Session 4 redesign).
  *
- * This used to be a ~700-line monolith holding the chat pane, PDF viewer, upload
- * UI, subject tree and resizable divider inline. It has been split into focused
- * components, with the chat *state* moved into a Pinia store (`useChatStore`) so
- * it survives refreshes / subject switches:
+ * Three regions:
+ *   ConversationSidebar (LEFT)  – global cross-space conversation list, grouped
+ *                                 by recency, search + New chat + rename/delete,
+ *                                 collapsible & width-persisted.
+ *   ChatPanel          (CENTER) – messages + streaming assistant + composer.
+ *   MaterialsPanel     (RIGHT)  – active-Space breadcrumb + switcher, an
+ *                                 "Add material" CTA (opens Session 3's
+ *                                 UploadModal), and the materials tree. The
+ *                                 DocumentViewer layers OVER this panel as an
+ *                                 overlay so opening a citation never nukes it.
  *
- *   ChatPage.vue            – layout, context selection, upload, divider (here)
- *   ├─ ChatPanel.vue        – messages + streaming assistant bubble + composer
- *   ├─ ConversationHistory  – per-subject chat list (new/open/rename/delete)
- *   ├─ PdfViewerPane.vue    – authenticated page-image viewer (+ ask-page)
- *   └─ SubjectTree.vue      – materials tree (unchanged; upload delegated here)
- *
- * The upload UI + is_global toggle + Gemini-key banner are kept functionally
- * unchanged (Session 5 rebuilds them against Session 3's new API).
+ * Chat state lives in the Pinia chat store so it survives refreshes / switches.
  */
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { useMaterialsStore } from '@/stores/materials'
 import { useChatStore } from '@/stores/chat'
+import { useToast } from '@/composables/useToast'
 import type { DocumentInfo, SourceReference } from '@/types'
+import type { SelectionContext } from '@/components/chat/SubjectTree.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import SubjectTree, { type SelectionContext } from '@/components/chat/SubjectTree.vue'
-import ConversationHistory from '@/components/chat/ConversationHistory.vue'
+import UserMenu from '@/components/layout/UserMenu.vue'
+import ConversationSidebar from '@/components/chat/ConversationSidebar.vue'
+import MaterialsPanel from '@/components/chat/MaterialsPanel.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
 import DocumentViewer from '@/components/chat/DocumentViewer.vue'
 import UploadModal from '@/components/chat/UploadModal.vue'
@@ -34,13 +36,24 @@ import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
 const route = useRoute()
 const materials = useMaterialsStore()
 const chat = useChatStore()
+const toast = useToast()
 
 // --- Chat context selection (the ONLY thing needed to start chatting) ---
 // A subject (folderId null) or a specific folder within a subject.
 const selectedContext = ref<SelectionContext | null>(null)
 
-// PDF viewer state (document + 0-based page). The pane itself owns the
-// authenticated page-image fetching; ChatPage only tracks what's open.
+/** True when a deep-linked /chat/:subjectSlug didn't match any Space. */
+const spaceNotFound = ref(false)
+
+/**
+ * Set while opening a conversation from the sidebar, so the subject-change watch
+ * doesn't ALSO auto-restore that Space's last conversation and clobber the one
+ * the user actually clicked.
+ */
+const openingConversation = ref(false)
+
+// Document viewer state (document + 0-based page). Rendered as an overlay over
+// the materials panel; the pane owns authenticated fetching.
 const viewingDocument = ref<DocumentInfo | null>(null)
 const viewingPage = ref(0)
 
@@ -49,12 +62,9 @@ const activeDocumentId = computed(() => viewingDocument.value?.id ?? null)
 
 // --- Upload state: the UploadModal (Session 3) owns file selection, per-file
 // progress, the public/private visibility choice, and the 403 disambiguation.
-// ChatPage only tracks which space/folder the next upload targets + open state.
 const showUploadModal = ref(false)
-/** Subject + folder the next upload targets (folder null = subject root). */
 const uploadTargetSubjectId = ref<number | null>(null)
 const uploadTargetFolderId = ref<number | null>(null)
-/** The subject the upload targets (for the modal's title + visibility gating). */
 const uploadTargetSubject = computed(() =>
   uploadTargetSubjectId.value !== null
     ? (materials.subjects.find((s) => s.id === uploadTargetSubjectId.value) ?? null)
@@ -85,6 +95,7 @@ const hasContext = computed(() => selectedContext.value !== null)
 const contextLabel = computed(
   () => contextFolder.value?.name ?? contextSubject.value?.name ?? null,
 )
+const activeFolderName = computed(() => contextFolder.value?.name ?? null)
 /** Page context passed to the composer for "ask about this page" mode. */
 const pageContext = computed(() =>
   viewingDocument.value
@@ -92,36 +103,55 @@ const pageContext = computed(() =>
     : null,
 )
 
-// Load the user's subjects on mount (the tree lazy-loads each subject's
-// materials on expand). If a /chat/:subjectSlug was given, preselect & expand it.
+// Zero-completed-materials hint: only once the Space's materials have loaded so
+// the hint doesn't flash before we know what's indexed.
+const activeMaterials = computed(() =>
+  contextSubject.value ? materials.materialsFor(contextSubject.value.id) : null,
+)
+const noIndexedMaterials = computed(() => {
+  const m = activeMaterials.value
+  return (
+    !!m && m.loaded && m.documents.filter((d) => d.status === 'completed').length === 0
+  )
+})
+
+// Load subjects + the global conversation list on mount. A /chat/:subjectSlug
+// preselects the matching Space, or surfaces a "space not found" notice.
 onMounted(async () => {
   try {
     await materials.loadSubjects()
   } catch (e) {
     console.error('Failed to load subjects:', e)
+    toast.error('Could not load your Spaces.')
     return
   }
+  // Global sidebar list — surface load failures instead of silently showing
+  // "No chats yet" on a transient error (audit fix).
+  chat.loadAllConversations().catch((e) => {
+    toast.error(e instanceof ApiError ? e.message : 'Could not load your chats.')
+  })
+
   const slug = route.params.subjectSlug as string | undefined
   if (slug) {
     const match = materials.subjects.find((s) => s.slug === slug)
     if (match) {
       selectedContext.value = { subjectId: match.id, folderId: null }
-      // Warm the cache so contextFolder/citation lookups work immediately.
       materials.ensureMaterials(match.id)
+    } else {
+      spaceNotFound.value = true
+      toast.error('Space not found.')
     }
   }
 })
 
-// Stop every ingestion-status poll when leaving the chat page so timers don't
-// leak (the store keeps them running while docs ingest; the view owns teardown).
+// Stop every ingestion-status poll when leaving the chat page so timers don't leak.
 onUnmounted(() => {
   materials.stopAllPolling()
 })
 
-// When the selected subject changes, load its conversation history and restore
-// the last-open conversation from localStorage (fixes "refresh wipes the chat").
-// A folder change (same subject) does NOT wipe the conversation — folder only
-// scopes retrieval for the NEXT message.
+// On subject change: warm materials and restore that Space's last conversation
+// (unless the sidebar is opening a specific one). A folder change (same subject)
+// does NOT wipe the conversation — folder only scopes the NEXT message.
 watch(
   () => selectedContext.value?.subjectId ?? null,
   async (subjectId, prevSubjectId) => {
@@ -131,16 +161,15 @@ watch(
       return
     }
     materials.ensureMaterials(subjectId)
-    // Load the history list, then restore the last conversation (best-effort).
-    chat.loadConversations(subjectId).catch(() => {})
+    if (openingConversation.value) return
     await chat.restoreLastConversation(subjectId)
   },
   { immediate: true },
 )
 
 // ============================================================
-// Resizable panel — width (percentage for the right panel) persists to
-// localStorage so it survives refreshes; supports mouse AND touch dragging.
+// Resizable panel — the CENTER/RIGHT split (percentage for the right panel)
+// persists to localStorage. The left ConversationSidebar owns its own width.
 // ============================================================
 const PANEL_WIDTH_KEY = 'papermind_chat_panel_width'
 const MIN_PANEL = 20
@@ -154,7 +183,7 @@ function readPanelWidth(): number {
   } catch {
     /* ignore storage failures */
   }
-  return 40
+  return 38
 }
 
 const panelWidth = ref(readPanelWidth())
@@ -207,7 +236,7 @@ function onTouchDrag(e: TouchEvent) {
   if (!isDragging.value) return
   const touch = e.touches[0]
   if (!touch) return
-  e.preventDefault() // stop the page scrolling while dragging the divider
+  e.preventDefault()
   panelWidth.value = widthFromClientX(touch.clientX)
 }
 function stopTouchDrag() {
@@ -236,9 +265,10 @@ const chatWidth = computed(() => `${100 - panelWidth.value}%`)
 const sourceWidth = computed(() => `${panelWidth.value}%`)
 
 // ============================================================
-// Context selection + document open (from <SubjectTree>)
+// Context selection + document open (from the materials panel)
 // ============================================================
 function onSelectContext(ctx: SelectionContext) {
+  spaceNotFound.value = false
   selectedContext.value = ctx
 }
 
@@ -247,17 +277,49 @@ function onTreeOpenDocument(payload: { subjectId: number; doc: DocumentInfo }) {
 }
 
 // ============================================================
-// Upload — open the self-contained UploadModal targeting a space/folder.
-// (Session 4 re-homes the launcher into an "Add material" CTA; the modal is
-// self-contained so it only needs mounting.)
+// Conversation sidebar events
+// ============================================================
+/** Open a conversation from the global sidebar: switch Space + load it. */
+async function onOpenConversation(payload: { subjectId: number; id: number }) {
+  openingConversation.value = true
+  spaceNotFound.value = false
+  if (selectedContext.value?.subjectId !== payload.subjectId) {
+    selectedContext.value = { subjectId: payload.subjectId, folderId: null }
+    materials.ensureMaterials(payload.subjectId)
+  }
+  try {
+    await chat.openConversation(payload.subjectId, payload.id)
+    chatPanelRef.value?.scrollToBottom()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : 'Could not open the conversation.')
+  } finally {
+    openingConversation.value = false
+  }
+}
+
+/** "New chat" from the sidebar: clear the pane for the active Space. */
+function onNewChatFromSidebar() {
+  const ctx = selectedContext.value
+  if (ctx) chat.newChat(ctx.subjectId)
+  else chat.reset()
+  chatPanelRef.value?.scrollToBottom()
+}
+
+// ============================================================
+// Upload — open the self-contained UploadModal targeting a Space/folder.
 // ============================================================
 function onUploadInto(payload: { subjectId: number; folderId: number | null }) {
   uploadTargetSubjectId.value = payload.subjectId
   uploadTargetFolderId.value = payload.folderId
-  // Warm the target subject's materials so uploaded docs land in a live cache
-  // entry and appear in the tree immediately.
   materials.ensureMaterials(payload.subjectId)
   showUploadModal.value = true
+}
+
+/** "Add material" from the empty-materials hint in the chat panel. */
+function onAddMaterialFromChat() {
+  const ctx = selectedContext.value
+  if (!ctx) return
+  onUploadInto({ subjectId: ctx.subjectId, folderId: ctx.folderId })
 }
 
 function closeUploadModal() {
@@ -271,7 +333,6 @@ function closeUploadModal() {
 // ============================================================
 async function onNewSubjectCreated(subjectId: number) {
   showNewSubject.value = false
-  // Re-fetch the list so the new subject reliably appears, then select it.
   try {
     await materials.loadSubjects()
   } catch (e) {
@@ -296,7 +357,6 @@ async function onSend(message: string) {
       folderId: ctx.folderId,
     })
   } catch (e) {
-    // 403 (no key) is handled via chat.needsKey banner; log anything else.
     if (!(e instanceof ApiError && e.status === 403)) {
       console.error('Chat failed:', e)
     }
@@ -322,8 +382,14 @@ async function onAskPage(message: string) {
   }
 }
 
+/** Retry a failed assistant turn: drop the failed pair, re-send the user text. */
+function onRetry() {
+  const text = chat.popFailedTurnForRetry()
+  if (text) onSend(text)
+}
+
 // ============================================================
-// PDF viewer + citations
+// Document viewer + citations
 // ============================================================
 function openDocument(doc: DocumentInfo, page = 0) {
   viewingDocument.value = doc
@@ -334,9 +400,7 @@ function closeViewer() {
   viewingDocument.value = null
 }
 
-// Resolve a citation against the cached documents of the source's subject. We
-// look up by the source's document_id across the active context's subject AND
-// the document currently open (covers cross-subject globals).
+// Resolve a citation against the cached documents of the source's subject.
 function onCitationClick(source: SourceReference) {
   const candidates: DocumentInfo[] = []
   if (selectedContext.value) {
@@ -350,13 +414,6 @@ function onCitationClick(source: SourceReference) {
     openDocument(doc, source.page_number)
     chatPanelRef.value?.scrollToBottom()
   }
-}
-
-// ============================================================
-// Conversation history events
-// ============================================================
-function onHistoryOpen() {
-  chatPanelRef.value?.scrollToBottom()
 }
 </script>
 
@@ -376,7 +433,7 @@ function onHistoryOpen() {
 
       <span class="h-6 w-px bg-line" aria-hidden="true" />
 
-      <!-- Active context (Subject or Subject › Folder) -->
+      <!-- Active context (Space or Space › Folder) -->
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <template v-if="contextSubject">
           <span
@@ -395,91 +452,107 @@ function onHistoryOpen() {
             </template>
           </span>
         </template>
-        <span v-else class="text-sm text-ink-muted"> No context selected </span>
+        <span v-else class="text-sm text-ink-muted">No Space selected</span>
       </div>
+
+      <!-- Account menu — keeps identity/logout/settings reachable from chat. -->
+      <UserMenu />
     </header>
 
-    <!-- ============ Main two-panel resizable layout ============ -->
+    <!-- "Space not found" notice for an unknown deep link. -->
     <div
-      ref="containerRef"
-      class="flex flex-1 overflow-hidden"
-      :class="{ 'cursor-col-resize select-none': isDragging }"
+      v-if="spaceNotFound"
+      class="flex shrink-0 items-center gap-2 border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger"
     >
-      <!-- ---------------- Left: Chat ---------------- -->
-      <div class="flex flex-col" :style="{ width: chatWidth }">
-        <ChatPanel
-          ref="chatPanelRef"
-          :has-context="hasContext"
-          :context-label="contextLabel"
-          :is-folder-context="contextFolder !== null"
-          :page-context="pageContext"
-          @send="onSend"
-          @ask-page="onAskPage"
-          @cite="onCitationClick"
-          @clear-page="closeViewer"
-        />
-      </div>
-
-      <!-- ---------------- Resizable divider (mouse + touch + keyboard) ---------------- -->
-      <div
-        class="group relative w-px shrink-0 cursor-col-resize touch-none bg-line focus-visible:outline-none"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize chat and materials panels"
-        :aria-valuenow="Math.round(100 - panelWidth)"
-        aria-valuemin="40"
-        aria-valuemax="80"
-        tabindex="0"
-        @mousedown="startDrag"
-        @touchstart="startTouchDrag"
-        @keydown="onDividerKey"
+      <AppIcon name="alert" class="h-4 w-4 shrink-0" />
+      <span class="min-w-0 flex-1">That Space could not be found — it may have been deleted. Pick a Space from the panel to keep going.</span>
+      <button
+        type="button"
+        class="shrink-0 font-medium underline underline-offset-2"
+        @click="spaceNotFound = false"
       >
-        <span
-          class="absolute inset-y-0 -left-1.5 -right-1.5 transition-colors"
-          :class="isDragging ? '' : 'group-hover:bg-accent/20 group-focus-visible:bg-accent/20'"
-        />
-        <span
-          class="absolute inset-y-0 left-0 w-px transition-colors"
-          :class="isDragging ? 'bg-accent' : 'group-hover:bg-accent/60 group-focus-visible:bg-accent/60'"
-        />
-      </div>
+        Dismiss
+      </button>
+    </div>
 
-      <!-- ---------------- Right: Source panel ---------------- -->
-      <div class="flex flex-col bg-canvas-soft/40" :style="{ width: sourceWidth }">
-        <!-- Multi-format viewer (pdf / image / markdown / text by file_type) -->
-        <DocumentViewer
-          v-if="viewingDocument"
-          :document="viewingDocument"
-          v-model:page="viewingPage"
-          :streaming="chat.streaming"
-          @close="closeViewer"
-          @ask-page="chatPanelRef?.scrollToBottom()"
-        />
+    <!-- ============ Body: sidebar + (chat | materials) ============ -->
+    <div class="flex flex-1 overflow-hidden">
+      <!-- LEFT: global conversation sidebar -->
+      <ConversationSidebar @open="onOpenConversation" @new-chat="onNewChatFromSidebar" />
 
-        <!-- ============ Sidebar: history + materials tree ============ -->
-        <template v-else>
-          <!-- Conversation history for the active subject -->
-          <ConversationHistory
-            v-if="contextSubject"
-            :subject-id="contextSubject.id"
-            class="max-h-[45%] shrink-0 border-b border-line"
-            @open="onHistoryOpen"
-            @new-chat="chatPanelRef?.scrollToBottom()"
+      <!-- CENTER + RIGHT: resizable two-panel area -->
+      <div
+        ref="containerRef"
+        class="flex min-w-0 flex-1 overflow-hidden"
+        :class="{ 'cursor-col-resize select-none': isDragging }"
+      >
+        <!-- Center: chat -->
+        <div class="flex min-w-0 flex-col" :style="{ width: chatWidth }">
+          <ChatPanel
+            ref="chatPanelRef"
+            :has-context="hasContext"
+            :context-label="contextLabel"
+            :page-context="pageContext"
+            :no-indexed-materials="noIndexedMaterials"
+            @send="onSend"
+            @ask-page="onAskPage"
+            @cite="onCitationClick"
+            @clear-page="closeViewer"
+            @retry="onRetry"
+            @add-material="onAddMaterialFromChat"
           />
+        </div>
 
-          <!-- The multi-subject tree (upload entry points live here; each opens
-               the UploadModal, which owns visibility + per-file progress) -->
-          <SubjectTree
+        <!-- Resizable divider (mouse + touch + keyboard) -->
+        <div
+          class="group relative w-px shrink-0 cursor-col-resize touch-none bg-line focus-visible:outline-none"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize chat and materials panels"
+          :aria-valuenow="Math.round(100 - panelWidth)"
+          aria-valuemin="40"
+          aria-valuemax="80"
+          tabindex="0"
+          @mousedown="startDrag"
+          @touchstart="startTouchDrag"
+          @keydown="onDividerKey"
+        >
+          <span
+            class="absolute inset-y-0 -left-1.5 -right-1.5 transition-colors"
+            :class="isDragging ? '' : 'group-hover:bg-accent/20 group-focus-visible:bg-accent/20'"
+          />
+          <span
+            class="absolute inset-y-0 left-0 w-px transition-colors"
+            :class="isDragging ? 'bg-accent' : 'group-hover:bg-accent/60 group-focus-visible:bg-accent/60'"
+          />
+        </div>
+
+        <!-- Right: materials panel, with the document viewer as an overlay so
+             opening a citation doesn't nuke the tree. -->
+        <div class="relative flex min-w-0 flex-col" :style="{ width: sourceWidth }">
+          <MaterialsPanel
             :selected="selectedContext"
+            :active-subject="contextSubject"
+            :active-folder-name="activeFolderName"
             :active-document-id="activeDocumentId"
-            class="min-h-0 flex-1 overflow-hidden"
             @select-context="onSelectContext"
             @open-document="onTreeOpenDocument"
             @new-subject="showNewSubject = true"
             @upload-into="onUploadInto"
             @close-document="closeViewer"
           />
-        </template>
+
+          <!-- Document viewer overlay (pdf / image / markdown / text) -->
+          <div v-if="viewingDocument" class="absolute inset-0 z-10 flex flex-col bg-canvas">
+            <DocumentViewer
+              :document="viewingDocument"
+              v-model:page="viewingPage"
+              :streaming="chat.streaming"
+              @close="closeViewer"
+              @ask-page="chatPanelRef?.scrollToBottom()"
+            />
+          </div>
+        </div>
       </div>
     </div>
 
@@ -490,9 +563,7 @@ function onHistoryOpen() {
       @created="(subject) => onNewSubjectCreated(subject.id)"
     />
 
-    <!-- Multi-format upload dialog. The public/private visibility choice appears
-         only when the target space is public (DECISIONS D2); the modal owns
-         per-file progress + 403 disambiguation and updates the tree via the store. -->
+    <!-- Multi-format upload dialog (visibility choice only in a public Space). -->
     <UploadModal
       v-if="showUploadModal && uploadTargetSubjectId !== null"
       :subject-id="uploadTargetSubjectId"

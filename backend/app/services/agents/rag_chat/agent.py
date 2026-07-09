@@ -147,6 +147,12 @@ class RagChatAgent:
         Ownership/access failures (raised inside :meth:`_prepare_turn`) propagate
         to the caller *before* any event is yielded, so the router can still turn
         them into a normal HTTP error response.
+
+        Persistence (DECISIONS D6 / CONTRACTS C6): the user message is already
+        committed by :meth:`_prepare_turn`. If the client aborts (``GeneratorExit``
+        when the stream is ``aclose``d) or the LLM errors mid-stream, whatever text
+        streamed so far is persisted before the failure propagates, so stopping or
+        a network blip never loses the answer. The SSE protocol is unchanged.
         """
         prepared = await self._prepare_turn(session, request, user_id)
 
@@ -156,11 +162,20 @@ class RagChatAgent:
         }
 
         chunks: list[str] = []
-        async for delta in self.llm.generate_stream(prepared.prompt):
-            if not delta:
-                continue
-            chunks.append(delta)
-            yield {"event": "delta", "text": delta}
+        try:
+            async for delta in self.llm.generate_stream(prepared.prompt):
+                if not delta:
+                    continue
+                chunks.append(delta)
+                yield {"event": "delta", "text": delta}
+        except BaseException:
+            # Abort (GeneratorExit/CancelledError from the client dropping) OR a
+            # mid-stream LLM failure: save the partial answer, then let it
+            # propagate. For an Exception the router emits a terminal `error`
+            # frame; for a GeneratorExit/CancelledError the closed stream just
+            # unwinds. Either way the turn (and its partial reply) survives.
+            await self._persist_partial_answer(session, prepared, chunks)
+            raise
 
         answer = "".join(chunks)
 
@@ -178,6 +193,36 @@ class RagChatAgent:
         }
         yield {"event": "done"}
 
+    async def _persist_partial_answer(
+        self,
+        session: AsyncSession,
+        prepared: _PreparedTurn,
+        chunks: list[str],
+    ) -> None:
+        """Best-effort persist of a partial assistant reply on abort/stream-error.
+
+        Called from :meth:`chat_stream`'s failure/abort branch. No-op when nothing
+        streamed yet (the user turn is already durable from ``_prepare_turn``).
+        Swallows its own errors so it never masks the original failure that is
+        being propagated. The streaming loop performs no DB writes, so at the
+        point of interruption the session is clean (the user turn was already
+        committed) and the partial reply commits directly — no rollback needed
+        (a rollback would expire the loaded conversation and break the insert).
+        """
+        partial = "".join(chunks)
+        if not partial:
+            return
+        try:
+            await self._persist_assistant_message(
+                session,
+                prepared.conversation,
+                content=partial,
+                source_refs=[],
+                first_user_message=prepared.conversation.title or "",
+            )
+        except Exception:  # noqa: BLE001 - never mask the original interruption
+            logger.exception("Failed to persist partial assistant message")
+
     async def _prepare_turn(
         self,
         session: AsyncSession,
@@ -190,14 +235,23 @@ class RagChatAgent:
             session, request.subject_id, request.conversation_id, user_id
         )
 
-        # 2. Save user message
+        # 2. Save user message — COMMIT it (and a brand-new conversation) right
+        # away, before any streaming. Previously the whole turn was only flushed
+        # and committed together with the assistant reply, so a client disconnect
+        # or an LLM error mid-stream rolled the user turn (and a fresh
+        # conversation) back out of existence. Committing here means the user's
+        # message is durable the instant it's sent (DECISIONS D6 / CONTRACTS C6).
+        # Auto-title a new conversation from this first message so it shows a
+        # meaningful title in the global sidebar even if no answer ever arrives.
         user_message = Message(
             conversation_id=conversation.id,
             role="user",
             content=request.message,
         )
         session.add(user_message)
-        await session.flush()
+        if not conversation.title:
+            conversation.title = request.message[:60]
+        await session.commit()
 
         # 3. Retrieve relevant chunks.
         # Folder scope: if a folder_id is in play, restrict retrieval to documents

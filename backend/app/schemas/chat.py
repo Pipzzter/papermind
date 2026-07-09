@@ -60,3 +60,22 @@ class ConversationUpdate(BaseModel):
 
     title: str = Field(min_length=1, max_length=512)
 
+
+class ConversationSummary(BaseModel):
+    """One row of the caller's global conversation list (Session 4; CONTRACTS C6).
+
+    Returned by ``GET /chat/conversations`` — the caller's conversations across
+    ALL spaces, newest-activity-first. ``subject_name`` lets the ChatGPT-style
+    left sidebar show a space-name subtitle without a second request.
+    ``updated_at`` is *derived* from the latest message time (or the
+    conversation's own ``created_at`` when it has no messages yet) — computed in
+    the listing query, NOT a stored column (no migration).
+    """
+
+    id: int
+    subject_id: int
+    subject_name: str
+    title: Optional[str] = None
+    created_at: str
+    updated_at: str
+

@@ -16,6 +16,7 @@ Focus:
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import AsyncIterator
 
 import pytest
@@ -26,7 +27,9 @@ from app.models.conversation import Conversation
 from app.models.document import Document
 from app.models.message import Message
 from app.models.subject import Subject
+from app.schemas.chat import ChatRequest
 from app.services.agents.llm_client import GeminiClient
+from app.services.agents.rag_chat.agent import RagChatAgent
 from app.services.agents.rag_chat.retriever import HybridRetriever
 
 pytestmark = pytest.mark.asyncio
@@ -468,6 +471,201 @@ async def test_page_chat_out_of_range_page_is_422(
         headers=_auth(token),
     )
     assert resp.status_code == 422
+
+
+# --------------------------------------------------------------------------- #
+# Global conversation list — GET /chat/conversations (Session 4 / CONTRACTS C6)
+# --------------------------------------------------------------------------- #
+
+
+async def _add_message(
+    db_session, *, conversation_id: int, role: str, content: str, created_at
+) -> Message:
+    msg = Message(
+        conversation_id=conversation_id,
+        role=role,
+        content=content,
+        created_at=created_at,
+    )
+    db_session.add(msg)
+    await db_session.commit()
+    await db_session.refresh(msg)
+    return msg
+
+
+async def test_list_all_conversations_requires_auth(async_client):
+    resp = await async_client.get("/api/v1/chat/conversations")
+    assert resp.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_list_all_conversations_owner_scoped_and_ordered(
+    async_client, db_session
+):
+    """Caller's conversations across ALL spaces, newest-activity-first (C6).
+
+    Ordering is by derived ``updated_at`` = max(message time) coalesced to the
+    conversation's own ``created_at``. Another user's conversation must never
+    appear. ``subject_name`` is joined per row.
+    """
+    token_a = await _register(async_client, "a-global@example.com")  # id 1
+    await _register(async_client, "b-global@example.com")  # id 2
+
+    subj1 = await _make_subject(db_session, owner_id=1, slug="g1")
+    subj2 = await _make_subject(db_session, owner_id=1, slug="g2")
+
+    t_old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    t_mid = datetime(2020, 6, 1, tzinfo=timezone.utc)
+    t_new = datetime(2021, 1, 1, tzinfo=timezone.utc)
+
+    # C1 in subj1: activity is an OLD message (older than its own created_at).
+    c1 = Conversation(user_id=1, subject_id=subj1.id, title="C1")
+    # C3 in subj1: NO messages -> updated_at falls back to created_at (t_mid).
+    c3 = Conversation(
+        user_id=1, subject_id=subj1.id, title="C3 empty", created_at=t_mid
+    )
+    # C2 in subj2: activity is a NEW message -> should sort first.
+    c2 = Conversation(user_id=1, subject_id=subj2.id, title="C2")
+    # Another user's conversation in the same (accessible) space — must be hidden.
+    c_other = Conversation(user_id=2, subject_id=subj1.id, title="B secret")
+    db_session.add_all([c1, c2, c3, c_other])
+    await db_session.commit()
+    for c in (c1, c2, c3, c_other):
+        await db_session.refresh(c)
+
+    await _add_message(
+        db_session, conversation_id=c1.id, role="user", content="q1", created_at=t_old
+    )
+    await _add_message(
+        db_session, conversation_id=c2.id, role="user", content="q2", created_at=t_new
+    )
+
+    resp = await async_client.get(
+        "/api/v1/chat/conversations", headers=_auth(token_a)
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    rows = resp.json()
+
+    # Owner-scoped: B's conversation is absent.
+    titles = [r["title"] for r in rows]
+    assert "B secret" not in titles
+    assert len(rows) == 3
+
+    # Newest-activity-first: C2 (2021) > C3 (2020-06, from created_at) > C1 (2020).
+    assert [r["id"] for r in rows] == [c2.id, c3.id, c1.id]
+
+    # subject_name joined per row.
+    by_id = {r["id"]: r for r in rows}
+    assert by_id[c1.id]["subject_name"] == subj1.name
+    assert by_id[c2.id]["subject_name"] == subj2.name
+
+    # updated_at derivation: C1 uses the message time (not its own created_at);
+    # C3 (no messages) falls back to its created_at.
+    assert datetime.fromisoformat(by_id[c1.id]["updated_at"]) == t_old
+    assert datetime.fromisoformat(by_id[c3.id]["updated_at"]) == t_mid
+
+
+# --------------------------------------------------------------------------- #
+# Persistence fix — user turn committed early, partial answer saved on interrupt
+# (Session 4 / DECISIONS D6 / CONTRACTS C6)
+# --------------------------------------------------------------------------- #
+
+
+async def test_user_turn_and_partial_answer_survive_stream_error(
+    async_client, db_session, stub_retriever, monkeypatch
+):
+    """A mid-stream LLM failure still leaves the user turn + partial reply saved.
+
+    The router turns the failure into a terminal `error` frame; the user message
+    (committed before streaming) and whatever assistant text streamed must be
+    retrievable via GET /chat/conversations/{id}.
+    """
+
+    async def _boom_after_partial(self, prompt, max_tokens=65536):
+        yield "Partial "
+        yield "answer"
+        raise RuntimeError("gemini exploded mid-stream")
+
+    monkeypatch.setattr(GeminiClient, "generate_stream", _boom_after_partial)
+
+    token = await _register(async_client, "persist-err@example.com")
+    await _set_key(async_client, token)
+    subject = await _make_subject(db_session, owner_id=1, slug="perr")
+
+    resp = await async_client.post(
+        "/api/v1/chat/",
+        json={"message": "What is X?", "subject_id": subject.id},
+        headers=_auth(token),
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    events = _parse_sse(resp.text)
+    names = [n for n, _ in events]
+    assert names[0] == "meta"
+    assert "error" in names  # failure surfaced as a terminal error frame
+    conv_id = events[0][1]["conversation_id"]
+
+    # Fetch the conversation back: user turn + partial assistant reply persisted.
+    detail = await async_client.get(
+        f"/api/v1/chat/conversations/{conv_id}", headers=_auth(token)
+    )
+    assert detail.status_code == status.HTTP_200_OK
+    msgs = detail.json()["messages"]
+    by_role = {m["role"]: m["content"] for m in msgs}
+    assert by_role.get("user") == "What is X?"
+    assert by_role.get("assistant") == "Partial answer"
+
+
+async def test_partial_answer_persisted_on_abort(db_session, monkeypatch):
+    """Aborting the stream (client disconnect / aclose) keeps the partial answer.
+
+    Drives the agent generator directly: consume ``meta`` + one ``delta`` then
+    ``aclose()`` it (mirrors the client dropping mid-stream). The user turn AND
+    the streamed-so-far assistant text must be committed.
+    """
+    from app.models.user import User
+
+    user = User(email="abort@example.com", hashed_password="x", full_name="A")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    subject = await _make_subject(db_session, owner_id=user.id, slug="abort")
+
+    async def _slow_stream(self, prompt, max_tokens=65536):
+        yield "Hello"
+        yield " there"  # never reached — we abort after the first delta
+        yield " world"
+
+    async def _no_sources(self, *args, **kwargs):
+        return []
+
+    monkeypatch.setattr(GeminiClient, "generate_stream", _slow_stream)
+    monkeypatch.setattr(HybridRetriever, "search", _no_sources)
+
+    agent = RagChatAgent(api_key="sk-fake")
+    gen = agent.chat_stream(
+        db_session,
+        ChatRequest(message="Explain abort", subject_id=subject.id),
+        user_id=user.id,
+    )
+    first = await gen.__anext__()
+    assert first["event"] == "meta"
+    conv_id = first["conversation_id"]
+    delta = await gen.__anext__()
+    assert delta == {"event": "delta", "text": "Hello"}
+
+    # Client drops: closing the generator raises GeneratorExit inside it, which
+    # persists the partial answer before unwinding.
+    await gen.aclose()
+
+    rows = (
+        await db_session.execute(
+            Message.__table__.select()
+            .where(Message.conversation_id == conv_id)
+            .order_by(Message.created_at)
+        )
+    ).fetchall()
+    by_role = {m.role: m.content for m in rows}
+    assert by_role.get("user") == "Explain abort"
+    assert by_role.get("assistant") == "Hello"
 
 
 async def test_page_chat_streams_answer(

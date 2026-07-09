@@ -11,13 +11,20 @@
 
 PaperMind turns your study materials into a searchable, conversational knowledge base. PDF pages (and standalone images) are read as **images** by Google Gemini — so formulas, tables, diagrams and code are understood, not just plain text — while Markdown and plain-text files are chunked directly; every chunk is embedded via the **Gemini embedding API** and stored in PostgreSQL. When you ask a question, a **hybrid retriever** (semantic vectors + keyword search) finds the most relevant chunks and Gemini writes a streaming answer with inline citations you can click to open the exact source.
 
-Materials live in **Knowledge Spaces** (shared, subscribable collections). Any owner can publish a Space to the community, choosing per document whether each is **Shared** with everyone or kept **Only me** — and that visibility is enforced everywhere, including retrieval. Sign in with email/password or **Google**.
+Materials live in **Knowledge Spaces** (shared, subscribable collections). Any owner can publish a Space to the community, choosing per document whether each is **Shared** with everyone or kept **Only me** — and that visibility is enforced everywhere, including retrieval. Sign in with email/password or **Google**. As of **v1.2**, invite friends into a private Space with a revocable **link**, see **who added what** (attribution + activity feed), reach any screen from a global nav (⌘/Ctrl-K quick switcher), show off a public **profile** with a GitHub link, and work in a light or dark **"Paper & Ink"** theme.
 
 ---
 
 ## Features
 
 - **Knowledge Spaces** — materials live in **Spaces** (shared, subscribable collections). Browse **your spaces** and **community spaces** with search, sort, and visibility/membership/has-docs filters; clickable cards open a Space; create a Space straight from the library. **Any owner can publish** their own Space to the community (no admin gate) — publishing is a positive, reversible action confirmed with a consequence prompt.
+- **Invite-link groups** *(v1.2)* — turn any Space into private **"group-only knowledge"**: the owner mints a shareable **invite link** (choose an expiry — 1 / 7 / 30 days or never — and an optional max-uses cap), copies it, and shares it. Anyone who opens `/join/:token` sees a safe preview (Space name, owner, member count — **never** the documents), signs in or registers if needed (the link round-trips through login), and joins as a **member** — the Space never becomes public. Links are **revocable** anytime and several can be live at once; accepting is idempotent and lands the invitee on the Space page.
+- **Public profiles & GitHub** *(v1.2)* — every user has a public profile at **`/u/:username`** (avatar, full name, bio, **GitHub link**, join date, stats, and their public Spaces). Edit your bio and GitHub URL on the **Account** page (`/profile`); profiles never expose email, private Spaces, or private documents. Every avatar chip in the app links here.
+- **The Space page** *(v1.2)* — a dedicated split-screen **Space page** at `/space/:owner/:slug`: a materials list with per-document uploader chips beside a document **preview pane** (PDF pages / image / Markdown / text), plus **Activity** and **About** tabs, a member avatar stack, a visibility badge, and owner actions (Open chat · Study · Upload · Invite · Settings). Library cards, the chat breadcrumb, and invite-accept all land here; private-Space visitors get a lock card, unknown ones a themed 404.
+- **Attribution & activity** *(v1.2)* — every material shows **who added it** (uploader avatar chip) wherever the document appears, and each Space has a **recent-activity feed** (uploads, joins, publishes/unpublishes, renames, deletes, …) visible to the owner and members only. Attribution credits the **uploader** — a member's upload is attributed to them, not to the Space owner.
+- **Universal navigation + ⌘/Ctrl-K** *(v1.2)* — a global header (Home · Library · Chat · Study, plus a **theme toggle** and a user menu with "Your public profile") is on **every page, including chat** — no page is a dead end. A client-side **quick switcher** (Ctrl/Cmd + K) fuzzy-jumps to any page, Space, or recent conversation.
+- **Landing page & Home dashboard** *(v1.2)* — logged-out visitors get a branded marketing **landing page** (hero, the four value pillars, a pure-CSS product glimpse, a 3-step "how it works"); signed-in users get an authed **Home dashboard** (time-of-day greeting, quick actions, recent conversations, and your Spaces).
+- **Dark + light theming — "Paper & Ink"** *(v1.2)* — the full **Paper & Ink** rebrand ships in **both a light ("paper") and a dark theme**, switchable from the header **theme toggle** (light → dark → follow-system), persisted in `localStorage` and applied with **no flash of the wrong theme** on load. Themes are driven entirely by semantic CSS tokens, and fonts are **self-hosted** (no third-party font CDN — a privacy nicety for campus pilots).
 - **Multi-format ingestion** — upload **PDF, Markdown (`.md`), plain text (`.txt`), and images (`.png` / `.jpg` / `.webp`)**. Each format has its own ingestion strategy (PDFs and images go through Gemini vision; text/markdown are chunked directly), validated by extension **and** per-format magic bytes. A drag-and-drop upload modal shows per-file progress and an explicit public/private choice; a multi-format viewer renders PDF, image, rendered Markdown, and preformatted text.
 - **Per-document visibility** — inside a public Space each document is either **Shared** (visible to the community and usable by members' chats) or **Only me** (owner + explicitly-added members only). Default at upload is **Only me** (private-by-default); visibility is enforced in listing, RAG retrieval, **and** direct file/page-image fetches — a community browser can never see or retrieve another user's private material.
 - **ChatGPT-style chat** — a global left **conversation sidebar** across all spaces (Today / Previous 7 days / Older grouping, search, rename/delete, collapsible with persisted width) and a right **materials panel** with a prominent "Add material" CTA and a space switcher/breadcrumb. Answers **stream token-by-token** (Server-Sent Events), grounded strictly in the Space's materials. Messages carry avatars, timestamps, copy, and retry-on-error; the user message is persisted before streaming and partial answers survive an abort/network blip (no vanishing turns).
@@ -133,7 +140,7 @@ The **"Ask about this page"** flow (`PageChatAgent`) is separate: it skips retri
 | `MAX_PDF_PAGES` | no | `300` | Max page count accepted after opening the PDF (`413` if exceeded) |
 | `INGESTION_CONCURRENCY` | no | `4` | Concurrent Gemini vision page calls per document during background ingestion |
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | no | `60` | Lifetime (minutes) of a password-reset token |
-| `FRONTEND_BASE_URL` | no | `http://localhost:5173` | Base URL used to build the reset link: `{FRONTEND_BASE_URL}/reset-password?token=...` |
+| `FRONTEND_BASE_URL` | no | `http://localhost:5173` | Base URL for user-facing links the backend returns pre-assembled: the password-reset link `{FRONTEND_BASE_URL}/reset-password?token=...` **and** *(v1.2)* the invite link `{FRONTEND_BASE_URL}/join/{token}`. v1.2 adds **no new variable** — invites reuse this one. |
 | `REDIS_URL` | no | — | Redis connection URL (optional; reserved for future caching/jobs) |
 | `EMAIL_FROM` | no | — | "From" address for password-reset email. If `SMTP_HOST` + `EMAIL_FROM` are unset, the reset link is logged instead (dev fallback) |
 | `SMTP_HOST` | no | — | SMTP server host (optional; enables real reset emails) |
@@ -264,8 +271,9 @@ See [`parallel-plan/TESTING.md`](parallel-plan/TESTING.md) for full details
 The API surface lives under `/api/v1` (see the routers in `backend/app/api/v1/routers/`). All non-auth routes require an `Authorization: Bearer <jwt>` header.
 
 - **Auth** — `POST /auth/register`, `POST /auth/token` (login), `POST /auth/google` (Sign in with Google; `503` when unconfigured), `POST /auth/forgot-password`, `POST /auth/reset-password` (all rate-limited).
-- **Users** — `GET /users/me` (profile incl. `avatar_url`), `PUT /users/me/gemini-key` (validated + encrypted), `GET /users/me/gemini-key` (owner-only decrypt/reveal for the eye toggle), `DELETE /users/me/gemini-key`, `GET /users/` (admin only).
-- **Spaces (subjects) & sharing** — `GET/POST /subjects/`, `GET /subjects/public` (community), `GET /subjects/{slug}`, `PATCH/DELETE /subjects/{id}`, `POST/DELETE /subjects/{id}/subscribe`, `…/members` (owner-only member management). Publishing = setting a Space's `is_global` via `PATCH` — **allowed for any owner** (no admin gate). Routes/params keep the `subjects` name; the UI calls them Spaces.
+- **Users & profiles** — `GET /users/me` (profile incl. `avatar_url`, `bio`, `github_url`), `PATCH /users/me` *(v1.2 — edit `full_name`/`bio`/`github_url`; GitHub is normalized to `https://github.com/<handle>` or rejected `422`)`, `GET /users/{username}` *(v1.2 — the **public profile**: no email, public Spaces only; reserved handles `me`/`u`/`space`/`join` 404)*, `PUT /users/me/gemini-key` (validated + encrypted), `GET /users/me/gemini-key` (owner-only decrypt/reveal for the eye toggle), `DELETE /users/me/gemini-key`, `GET /users/` (admin only).
+- **Spaces (subjects) & sharing** — `GET/POST /subjects/`, `GET /subjects/public` (community), `GET /subjects/{slug}`, `PATCH/DELETE /subjects/{id}`, `POST/DELETE /subjects/{id}/subscribe`, `…/members` (owner-only member management). *(v1.2)* `GET /subjects/by-owner/{username}/{slug}` resolves the **Space page** (`200` / `403` private / `404`), `GET /subjects/{id}/members/summary` feeds the avatar stack, and `GET /subjects/{id}/activity` returns the owner+members **activity feed**. Document responses now carry `uploaded_by` and Space responses carry `owner` (both an email-less `UserRef`). Publishing = setting a Space's `is_global` via `PATCH` — **allowed for any owner** (no admin gate). Routes/params keep the `subjects` name; the UI calls them Spaces.
+- **Invites (group-only knowledge)** *(v1.2)* — `POST /subjects/{id}/invites` (owner mints a link — expiry + optional max-uses), `GET /subjects/{id}/invites` (active links, owner), `DELETE /subjects/{id}/invites/{invite_id}` (revoke), `GET /invites/{token}` (**public** preview — no auth, never reveals documents), `POST /invites/{token}/accept` (join as a member; idempotent for existing members/owner). Tokens are URL-safe, revocable, and expiring.
 - **Folders** — CRUD under a Space for organizing documents.
 - **Documents (multi-format, background ingestion)** — `POST /subjects/{id}/documents` (`202`; PDF/Markdown/TXT/image, per-upload public/private choice), `GET /subjects/{id}/documents` (filtered by per-doc visibility), `GET /documents/{id}/status` (poll), `POST /documents/{id}/reingest`, `PATCH /documents/{id}` (move), `GET /documents/{id}/file` (media type per format), `GET /documents/{id}/pages/{n}/image` (PDF only), `DELETE /documents/{id}`. File and page-image serving enforce per-document visibility (an "Only me" doc in a public Space is `404` to non-members).
 - **Chat (SSE)** — `POST /chat/` and `POST /chat/page` stream `text/event-stream`; `GET /chat/conversations` (global list across all Spaces for the sidebar), `GET/PATCH/DELETE /chat/conversations/{id}`, and `GET /subjects/{id}/conversations` for per-space history.
@@ -307,9 +315,13 @@ papermind/
 │   └── src/
 │       ├── api/                   # client + typed service wrappers
 │       ├── components/            # chat/, study/, ui/ (Modal, status chip, ...), layout/
-│       ├── pages/                 # Library, Chat (viewer + streaming), Study, Profile, auth pages, 404
+│       ├── pages/                 # Home (landing/dashboard), Library, Chat (viewer + streaming),
+│       │                          #   Study, Space (/space/:owner/:slug), UserProfile (/u/:username),
+│       │                          #   Join (/join/:token), Account, auth pages, 404
+│       ├── composables/           # useTheme (light/dark), useQuickSwitcher (⌘K), ...
 │       ├── stores/                # Pinia: auth, materials, chat, ...
-│       ├── router/                # routes incl. /chat/:subjectSlug, /study/:subjectSlug
+│       ├── router/                # routes incl. /chat/:owner/:slug, /study/:owner?/:slug?,
+│       │                          #   /space/:owner/:slug, /u/:username, /join/:token
 │       └── types/                 # shared TypeScript types
 ├── docker/
 │   ├── backend/Dockerfile         # python:3.13-slim, multi-stage
@@ -333,9 +345,22 @@ papermind/
 
 ## Known gaps / future work
 
-PaperMind is pivoting from a solo "chat with your PDFs" tool toward a collaborative knowledge platform for students; the current release intentionally stops short of the following, which are deliberate next steps rather than bugs:
+PaperMind has grown from a solo "chat with your PDFs" tool into a **collaborative knowledge platform** for students. The **v1.2** release makes it demo-ready and growth-capable (invite growth loop, public identity, visible collaboration, full light+dark rebrand); it intentionally stops short of the following, which are deliberate next steps rather than bugs:
 
-- **Community moderation** — publishing a Space to the community is open to any owner and has no reporting/takedown/spam controls yet. Mitigations today: browsing the community is opt-in and owners only ever publish their own content. `ensure_can_set_global` is retained as the single, documented hook to reintroduce moderation/rate-limits.
-- **Custom avatar upload** — Google users get their Google picture and everyone else gets a generated initial; uploading a custom avatar is not supported yet.
-- **Light mode** — the app ships only the dark "Scholarly Aurora" theme; there is no theme toggle.
-- **Real-time collaboration** — no live co-editing, presence, whiteboards/boards, or collaborative docs. The "Space" model and per-document visibility are designed to accommodate these later, but they are not built.
+- **Custom avatar upload** — Google users get their Google picture and everyone else a generated initial; uploading a custom avatar is not supported yet.
+- **Invite emails & notifications** — invites are shared by **manually copying the link** (by design in v1.2 — keeps the flow dependency-free). There is no email/SMS delivery of invites and no in-app notification system; the Space **activity feed** is the only "what happened" surface.
+- **Community moderation** — publishing a Space is open to any owner with no reporting/takedown/spam controls yet. Mitigations today: browsing the community is opt-in, invite links are **revocable + expiring** (classroom-safe), and the activity feed is an audit-lite trail. `ensure_can_set_global` remains the single documented hook to reintroduce moderation/rate-limits.
+- **Dark/light parity** — both themes ship and are token-driven, but exhaustive per-surface visual QA in both themes is ongoing; a few warm-gradient accents (e.g. the user's own chat bubble) favor brand feel over maximal contrast.
+- **Real-time collaboration** — no live co-editing, presence, whiteboards, or collaborative docs. The Space model and per-document visibility are designed to accommodate these later, but they are not built.
+
+### Deferred product & business framing (context, not v1.2 scope)
+
+These are explicitly **out of scope** for this release; the code leaves the noted extension points:
+
+- **SaaS tiers & billing** — no Stripe, plans table, or per-plan quotas. Upload size/type limits stay centralized in settings so they can become per-plan later.
+- **University pilots** — no orgs/roster import, **SSO (SAML/OIDC)**, data-retention tooling, or formal accessibility conformance. v1.2 leans toward them with revocable/expiring invites, an audit-lite activity feed, AA-contrast design tokens, and self-hosted fonts (no third-party CDN calls).
+- **Model-provider showcases** — the **bring-your-own-Gemini-key** model stays; all LLM/embedding calls remain behind the existing service seams (no scattered SDK calls) so a Gemini/Claude showcase could slot in later.
+- **GitHub, beyond profile links** — profiles link out to GitHub, but **GitHub OAuth sign-in** and Student-Pack-style distribution are deferred.
+- **Analytics** — no third-party analytics SDK; the `activity_events` table can double as a first-party usage signal if needed.
+
+Roles remain **owner/member** only (no finer RBAC), and — as throughout — code identifiers stay `subject*` while all user-visible copy says **"Space"**.

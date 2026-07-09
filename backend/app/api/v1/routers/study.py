@@ -123,7 +123,7 @@ async def _validate_scope(
         if doc.subject_id != scope.subject_id:
             raise HTTPException(
                 status_code=400,
-                detail="Document does not belong to this subject",
+                detail="Document does not belong to this space",
             )
 
 

@@ -155,6 +155,15 @@ export const useStudyStore = defineStore('study', () => {
   const POLL_MS = 2500
   const MAX_POLLS = 80 // ~3.3 min ceiling
 
+  // Every scheduled poll timer, so they can all be cancelled when the study
+  // view unmounts or the user switches spaces (mirrors materials.ts). Without
+  // this the recursive setTimeout loops keep fetching + mutating the cache
+  // after the user has left the page.
+  const pollTimers = new Set<ReturnType<typeof setTimeout>>()
+  // Bumped by stopPolling; an in-flight tick captured an older generation and
+  // will not reschedule (nor apply its result) once it no longer matches.
+  let pollGeneration = 0
+
   function pollGuide(subjectId: number, guideId: number): void {
     poll(async () => {
       const g = await studyApi.getGuide(guideId)
@@ -178,20 +187,37 @@ export const useStudyStore = defineStore('study', () => {
   }
 
   function poll(step: () => Promise<boolean>): void {
+    const generation = pollGeneration
     let count = 0
-    const tick = async () => {
-      count += 1
-      let done = true
-      try {
-        done = await step()
-      } catch {
-        done = true // stop polling on error; the list still shows last state
-      }
-      if (!done && count < MAX_POLLS) {
-        setTimeout(tick, POLL_MS)
-      }
+    const schedule = () => {
+      const timer = setTimeout(async () => {
+        pollTimers.delete(timer)
+        if (generation !== pollGeneration) return // cancelled before firing
+        count += 1
+        let done = true
+        try {
+          done = await step()
+        } catch {
+          done = true // stop polling on error; the list still shows last state
+        }
+        // Cancelled while the step was awaiting: don't reschedule.
+        if (generation !== pollGeneration) return
+        if (!done && count < MAX_POLLS) schedule()
+      }, POLL_MS)
+      pollTimers.add(timer)
     }
-    setTimeout(tick, POLL_MS)
+    schedule()
+  }
+
+  /**
+   * Cancel every in-flight generation-polling loop. Call on StudyPage/tab
+   * unmount and when switching spaces so we stop fetching + mutating the cache
+   * for a view the user has left (mirrors `materials.stopAllPolling`).
+   */
+  function stopPolling(): void {
+    pollGeneration += 1
+    for (const timer of pollTimers) clearTimeout(timer)
+    pollTimers.clear()
   }
 
   /** Replace (or upsert) an item in a list by id, in place. */

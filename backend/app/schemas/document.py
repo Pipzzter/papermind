@@ -3,6 +3,8 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from app.schemas.user import UserRef
+
 
 class DocumentResponse(BaseModel):
     id: int
@@ -13,6 +15,11 @@ class DocumentResponse(BaseModel):
     uploaded_at: datetime
     is_global: bool = False
     owner_id: Optional[int] = None
+    # The uploader as a shared UserRef (CONTRACTS C4 / DECISIONS D5): joined from
+    # ``documents.owner_id`` (which IS the uploader). Null when the owner row was
+    # deleted (ON DELETE SET NULL) -> the UI renders "Unknown". Populated by the
+    # list endpoint via a single joined query (no N+1) and by single-doc responses.
+    uploaded_by: Optional[UserRef] = None
     # Source format: one of pdf | markdown | text | image (see models FileType,
     # DECISIONS D7). Drives the frontend viewer's rendering + the ingestion
     # strategy. Defaults to 'pdf' to match the column's server default.

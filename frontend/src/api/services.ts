@@ -43,6 +43,10 @@ import type {
   InviteInfo,
   InvitePreview,
   InviteAcceptResponse,
+  // --- v3 (S2): profiles / attribution ---
+  PublicProfile,
+  ActivityEventInfo,
+  MemberSummary,
 } from '@/types'
 
 export const authApi = {
@@ -138,6 +142,28 @@ export const usersApi = {
   async getGeminiKey(): Promise<{ api_key: string | null }> {
     return api.get<{ api_key: string | null }>('/users/me/gemini-key')
   },
+  // --- v3 (S2): profiles / attribution (CONTRACTS C3) ---------------------
+  /**
+   * Update the caller's public-profile fields (bio, GitHub URL, full name).
+   * Send only what changes; an explicit '' clears a field. The server
+   * normalizes the GitHub value to `https://github.com/<handle>` and rejects a
+   * non-github host / bad handle with a 422 the caller maps to a field error.
+   */
+  async updateProfile(data: {
+    full_name?: string | null
+    bio?: string | null
+    github_url?: string | null
+  }): Promise<User> {
+    return api.patch<User>('/users/me', data)
+  },
+  /**
+   * Fetch a user's PUBLIC profile by handle (case-insensitive) for the
+   * `/u/:username` page. Rejects with a 404 ApiError for an unknown or reserved
+   * handle. Never includes email/private data.
+   */
+  async getPublicProfile(username: string): Promise<PublicProfile> {
+    return api.get<PublicProfile>(`/users/${encodeURIComponent(username)}`)
+  },
 }
 
 export const subjectsApi = {
@@ -195,6 +221,34 @@ export const subjectsApi = {
   },
   async removeMember(subjectId: number, userId: number): Promise<void> {
     return api.delete<void>(`/subjects/${subjectId}/members/${userId}`)
+  },
+  // --- v3 (S2): profiles / attribution (CONTRACTS C3/C5) ------------------
+  /**
+   * Owner-scoped Space resolver for the Space page (Session 4). Resolves by
+   * owner handle + slug. Rejects with a 403 ApiError ("This space is private")
+   * for a private space the caller can't access, or 404 for an unknown
+   * user/slug — so the Space page can distinguish the lock card from not-found.
+   */
+  async getByOwnerSlug(username: string, slug: string): Promise<Subject> {
+    return api.get<Subject>(
+      `/subjects/by-owner/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`,
+    )
+  },
+  /**
+   * A space's activity feed (newest first). Owner or explicit member only — a
+   * community browser of a public space gets a 403 ApiError. `limit` is 1..200.
+   */
+  async activity(subjectId: number, limit = 50): Promise<ActivityEventInfo[]> {
+    return api.get<ActivityEventInfo[]>(
+      `/subjects/${subjectId}/activity?limit=${limit}`,
+    )
+  },
+  /**
+   * Member avatar-stack data for a space (owner first + up to 11 members).
+   * Readable by any user with subject access (incl. a public-space browser).
+   */
+  async membersSummary(subjectId: number): Promise<MemberSummary> {
+    return api.get<MemberSummary>(`/subjects/${subjectId}/members/summary`)
   },
 }
 

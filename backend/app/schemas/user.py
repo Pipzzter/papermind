@@ -1,6 +1,13 @@
 from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from app.services.username import validate_username
 
@@ -57,6 +64,11 @@ class UserProfile(BaseModel):
     # Profile picture URL (Google users get Google's picture; null otherwise —
     # the frontend renders the user's initial via UserAvatar when null).
     avatar_url: Optional[str] = None
+    # Public-profile fields (v3, DECISIONS D4 / CONTRACTS C3). Additive: existing
+    # ``/users/me`` consumers ignore them. ``github_url`` is normalized to
+    # ``https://github.com/<handle>`` on write; ``bio`` is a short free-text blurb.
+    bio: Optional[str] = None
+    github_url: Optional[str] = None
     has_gemini_key: bool
     is_admin: bool = False
 
@@ -96,6 +108,44 @@ class UserSummary(BaseModel):
     email: EmailStr
     full_name: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class UserRef(BaseModel):
+    """The ONLY user shape allowed on shared / public surfaces (DECISIONS D5).
+
+    Deliberately carries **no email** — it is used for uploader chips, member
+    avatar stacks, activity-feed actors and space-owner references. Built either
+    from a ``User`` model (``from_attributes``) or from selected columns. The TS
+    mirror ``UserRef`` lives in ``frontend/src/types/index.ts`` (Session 0).
+    """
+
+    id: int
+    username: Optional[str] = None
+    full_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+# Trimmed, length-capped free-text fields for the profile editor (CONTRACTS C3).
+FullNameStr = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=255)
+]
+BioStr = Annotated[str, StringConstraints(max_length=500)]
+
+
+class UserProfileUpdate(BaseModel):
+    """Request body for PATCH /users/me (CONTRACTS C3, DECISIONS D4).
+
+    All fields are optional; only those explicitly present in the request are
+    applied (the router uses ``model_dump(exclude_unset=True)``). An explicit
+    ``null`` or ``""`` clears the stored value. ``github_url`` is normalized /
+    validated by ``app.services.profile.normalize_github_url`` on the router side
+    (a bad host or handle -> 422 with a friendly message).
+    """
+
+    full_name: Optional[FullNameStr] = None
+    bio: Optional[BioStr] = None
+    github_url: Optional[str] = None
 
 
 class GeminiKeyUpdate(BaseModel):

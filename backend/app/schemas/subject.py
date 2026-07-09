@@ -3,6 +3,8 @@ from typing import Annotated, Optional
 
 from pydantic import BaseModel, EmailStr, StringConstraints
 
+from app.schemas.user import UserRef
+
 # --------------------------------------------------------------------------- #
 # Validation caps (CONTRACTS C4).
 #
@@ -67,6 +69,10 @@ class SubjectResponse(SubjectBase):
     # (``/chat/<owner_username>/<slug>``). Null when the space has no owner
     # (owner deleted -> ON DELETE SET NULL) or the owner hasn't picked a handle.
     owner_username: Optional[str] = None
+    # Full owner reference (CONTRACTS C4) — the shared UserRef shape for owner
+    # chips on library / space / profile cards. Kept ALONGSIDE ``owner_username``
+    # (which stays for URL building / backward compatibility). Null when unowned.
+    owner: Optional[UserRef] = None
 
     model_config = {"from_attributes": True}
 

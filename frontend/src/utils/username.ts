@@ -8,7 +8,11 @@
 export const USERNAME_MIN = 2
 export const USERNAME_MAX = 30
 
-/** Reserved handles — kept in sync with backend RESERVED_USERNAMES. */
+/**
+ * Reserved handles — kept in sync with backend RESERVED_USERNAMES.
+ * `u`/`space`/`join` are v3 URL namespaces (`/u/:username`, `/space/:owner/...`,
+ * `/join/:token`) so a handle can never shadow a route (DECISIONS D4, Session 2).
+ */
 export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
   'admin',
   'api',
@@ -21,6 +25,9 @@ export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
   'settings',
   'me',
   'new',
+  'u',
+  'space',
+  'join',
 ])
 
 /** Human-facing format hint shown under the field. */

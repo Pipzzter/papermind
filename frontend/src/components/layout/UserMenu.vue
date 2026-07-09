@@ -102,13 +102,23 @@ function logout() {
         </div>
 
         <RouterLink
+          v-if="auth.user?.username"
+          :to="`/u/${auth.user.username}`"
+          class="mt-1 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink"
+          role="menuitem"
+          @click="closeMenu()"
+        >
+          <AppIcon name="user" class="h-4 w-4 text-ink-muted" />
+          Your profile
+        </RouterLink>
+        <RouterLink
           to="/profile"
           class="mt-1 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink"
           role="menuitem"
           @click="closeMenu()"
         >
           <AppIcon name="settings" class="h-4 w-4 text-ink-muted" />
-          Profile &amp; settings
+          Account &amp; settings
         </RouterLink>
         <button
           type="button"

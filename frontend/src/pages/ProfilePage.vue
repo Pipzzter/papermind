@@ -72,6 +72,45 @@ async function saveUsername() {
   }
 }
 
+// --- Profile (bio + GitHub URL, v3 S2 / CONTRACTS C3) ---
+const BIO_MAX = 500
+const bio = ref('')
+const githubUrl = ref('')
+const profileSaving = ref(false)
+const profileError = ref('')
+const githubFieldError = ref('')
+
+function syncProfileFields() {
+  bio.value = auth.user?.bio ?? ''
+  githubUrl.value = auth.user?.github_url ?? ''
+}
+
+async function saveProfile() {
+  if (profileSaving.value) return
+  profileSaving.value = true
+  profileError.value = ''
+  githubFieldError.value = ''
+  try {
+    await usersApi.updateProfile({
+      // Empty string clears the field server-side.
+      bio: bio.value.trim(),
+      github_url: githubUrl.value.trim(),
+    })
+    await auth.fetchMe()
+    syncProfileFields()
+    toast.success('Profile updated.')
+  } catch (e) {
+    // The server rejects a bad GitHub host/handle with a 422 + friendly message.
+    if (e instanceof ApiError && e.status === 422) {
+      githubFieldError.value = e.message || 'Enter a GitHub profile URL or username'
+    } else {
+      profileError.value = e instanceof Error ? e.message : 'Failed to update profile.'
+    }
+  } finally {
+    profileSaving.value = false
+  }
+}
+
 // --- Subjects (owned) ---
 const subjects = ref<Subject[]>([])
 const subjectsLoading = ref(true)
@@ -134,9 +173,12 @@ async function loadSubjects() {
 }
 
 onMounted(async () => {
+  // Seed profile fields from whatever is already loaded, then refresh.
+  syncProfileFields()
   // Refresh user (in case the key state changed elsewhere) + subjects.
   try {
     await auth.fetchMe()
+    syncProfileFields()
   } catch (e) {
     console.error('Failed to refresh profile:', e)
   }
@@ -202,8 +244,8 @@ function onSubjectDeleted(subjectId: number) {
         <AppIcon name="settings" class="h-3.5 w-3.5" />
         Settings
       </span>
-      <h1 class="text-3xl font-bold tracking-tight text-ink">Your profile</h1>
-      <p class="mt-2 text-ink-muted">Manage your account, API key, and shared spaces.</p>
+      <h1 class="font-display text-3xl font-bold tracking-tight text-ink">Account</h1>
+      <p class="mt-2 text-ink-muted">Manage your account, public profile, API key, and shared spaces.</p>
     </header>
 
     <div class="space-y-6">
@@ -271,6 +313,80 @@ function onSubjectDeleted(subjectId: number) {
             </div>
           </form>
         </div>
+      </section>
+
+      <!-- ===================== Public profile ===================== -->
+      <section class="card p-6">
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <h2 class="flex items-center gap-2 text-lg font-semibold text-ink">
+              <AppIcon name="globe" class="h-5 w-5 text-accent-soft" />
+              Public profile
+            </h2>
+            <p class="mt-1.5 text-sm text-ink-muted">
+              Shown on your public profile at
+              <span class="font-mono text-ink-soft">/u/{{ auth.user?.username || '…' }}</span
+              >. Never shows your email.
+            </p>
+          </div>
+          <RouterLink
+            v-if="auth.user?.username"
+            :to="`/u/${auth.user.username}`"
+            class="btn-ghost shrink-0 px-3 py-1.5 text-sm"
+          >
+            View public profile
+            <AppIcon name="arrow-right" class="h-4 w-4" />
+          </RouterLink>
+          <span
+            v-else
+            class="shrink-0 text-xs text-ink-muted"
+            title="Set a username above to get a public profile URL"
+          >
+            Set a username first
+          </span>
+        </div>
+
+        <AlertBanner v-if="profileError" :message="profileError" class="mt-4" />
+
+        <form class="mt-4 space-y-4" @submit.prevent="saveProfile">
+          <!-- Bio (textarea + 500-char counter) -->
+          <div>
+            <div class="mb-1.5 flex items-center justify-between">
+              <label for="profile-bio" class="block text-sm font-medium text-ink-soft">
+                Bio
+              </label>
+              <span class="text-xs tabular-nums text-ink-muted">{{ bio.length }}/{{ BIO_MAX }}</span>
+            </div>
+            <textarea
+              id="profile-bio"
+              v-model="bio"
+              :maxlength="BIO_MAX"
+              rows="3"
+              placeholder="A short line about you — what you study, what you share…"
+              class="w-full resize-y rounded-xl2 border border-line bg-surface-soft px-3.5 py-2.5 text-sm text-ink shadow-soft transition-colors placeholder:text-ink-faint hover:border-line-strong focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <!-- GitHub URL -->
+          <FormField
+            id="profile-github"
+            :model-value="githubUrl"
+            label="GitHub"
+            icon="external"
+            placeholder="your-handle or https://github.com/your-handle"
+            hint="Shown on your public profile. A username or a github.com URL."
+            :error="githubFieldError"
+            autocomplete="url"
+            @update:model-value="(v: string) => { githubUrl = v; githubFieldError = '' }"
+          />
+
+          <div>
+            <button type="submit" class="btn-primary px-4 py-2 text-sm" :disabled="profileSaving">
+              <AppIcon v-if="profileSaving" name="spinner" class="h-4 w-4 animate-spin" />
+              <span>{{ profileSaving ? 'Saving…' : 'Save profile' }}</span>
+            </button>
+          </div>
+        </form>
       </section>
 
       <!-- ===================== Gemini key ===================== -->

@@ -4,17 +4,19 @@ import logging
 import shutil
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
 from app.db.session import get_session
+from app.models.activity_event import ActivityEvent
 from app.models.document import Document
 from app.models.subject import Subject
 from app.models.subject_member import SubjectMember
 from app.models.user import User
+from app.schemas.activity import ActivityEventResponse, MemberSummary
 from app.schemas.subject import (
     MemberAddRequest,
     SubjectCreate,
@@ -22,14 +24,17 @@ from app.schemas.subject import (
     SubjectResponse,
     SubjectUpdate,
 )
-from app.schemas.user import UserSummary
+from app.schemas.user import UserRef, UserSummary
 from app.services.access import (
     ensure_can_set_global,
     get_subject_or_404,
     is_subject_member,
     require_subject_access,
     require_subject_owner,
+    subject_accessible,
 )
+from app.services.activity import record_activity
+from app.services.username import normalize_username
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -37,13 +42,6 @@ router = APIRouter()
 # Root of on-disk uploads (…/app/static/uploads); a subject's files live under
 # ``UPLOAD_DIR / str(subject_id)``. Kept in sync with routers/documents.py.
 UPLOAD_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads"
-
-
-async def _document_count(session: AsyncSession, subject_id: int) -> int:
-    result = await session.execute(
-        select(func.count(Document.id)).where(Document.subject_id == subject_id)
-    )
-    return result.scalar() or 0
 
 
 async def _member_count(session: AsyncSession, subject_id: int) -> int:
@@ -55,16 +53,46 @@ async def _member_count(session: AsyncSession, subject_id: int) -> int:
     return result.scalar() or 0
 
 
-def _to_response(
+def _owner_ref(
+    owner_id: int | None,
+    username: str | None,
+    full_name: str | None,
+    avatar_url: str | None,
+) -> UserRef | None:
+    """Build a UserRef from owner columns (None when the space is unowned)."""
+    if owner_id is None:
+        return None
+    return UserRef(
+        id=owner_id,
+        username=username,
+        full_name=full_name,
+        avatar_url=avatar_url,
+    )
+
+
+def _user_ref_payload(user: User | None) -> dict | None:
+    """A JSON-serializable UserRef dict for an activity payload (or None)."""
+    if user is None:
+        return None
+    return UserRef.model_validate(user).model_dump()
+
+
+def _compose_subject_response(
     subject: Subject,
     *,
     document_count: int,
     member_count: int,
-    user: User,
-    is_subscribed: bool = False,
-    owner_username: str | None = None,
+    caller: User,
+    is_subscribed: bool,
+    owner_ref: UserRef | None,
 ) -> SubjectResponse:
-    is_owner = subject.owner_id == user.id
+    """Assemble a per-caller SubjectResponse from already-computed counts/owner.
+
+    The single place the SubjectResponse shape is built, so ``/subjects/``,
+    ``/subjects/public``, the public-profile ``spaces`` and the ``by-owner``
+    resolver all stay consistent (CONTRACTS C3/C4).
+    """
+    is_owner = subject.owner_id == caller.id
     return SubjectResponse(
         id=subject.id,
         name=subject.name,
@@ -77,23 +105,94 @@ def _to_response(
         member_count=member_count,
         # Subscribed = an explicit (non-owner) member of the subject.
         is_subscribed=is_subscribed and not is_owner,
-        # The owner's handle, used to build owner-scoped space URLs. List
-        # endpoints pass it via a join; single-subject endpoints resolve it from
-        # the current user (owner) or a small lookup (foreign owner).
-        owner_username=owner_username,
+        owner_username=owner_ref.username if owner_ref else None,
+        owner=owner_ref,
     )
 
 
-async def _owner_username(
-    session: AsyncSession, owner_id: int | None
-) -> str | None:
-    """Fetch a subject owner's handle by id (None when unowned/handle unset)."""
-    if owner_id is None:
-        return None
-    result = await session.execute(
-        select(User.username).where(User.id == owner_id)
+async def build_subject_responses(
+    session: AsyncSession,
+    *,
+    where,
+    caller: User,
+    order_by=None,
+) -> list[SubjectResponse]:
+    """Build SubjectResponse rows for every subject matching ``where`` in ONE query.
+
+    Document / member counts, the caller's membership, and the owner ``UserRef``
+    are all resolved via grouped subqueries + an owner join — no per-row lookups
+    and no N+1 (CONTRACTS C4). This is the single grouped-query builder reused by
+    ``list_subjects``, ``list_public_subjects``, the public-profile ``spaces``,
+    and (via :func:`build_subject_response`) the single-subject endpoints.
+    """
+    doc_counts = _document_count_subquery()
+    member_counts = _member_count_subquery()
+    # LEFT JOIN this caller's membership so ``is_subscribed`` comes back in the
+    # same query rather than a separate per-request lookup.
+    my_membership = (
+        select(SubjectMember.subject_id)
+        .where(SubjectMember.user_id == caller.id)
+        .subquery()
     )
-    return result.scalar_one_or_none()
+
+    stmt = (
+        select(
+            Subject,
+            func.coalesce(doc_counts.c.document_count, 0),
+            func.coalesce(member_counts.c.member_count, 0),
+            my_membership.c.subject_id.isnot(None),
+            User.id,
+            User.username,
+            User.full_name,
+            User.avatar_url,
+        )
+        .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
+        .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
+        .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
+        # Join the owner so each row carries its handle + UserRef columns
+        # (owner-scoped URLs + owner chip) without a per-row lookup. Outer join:
+        # an unowned space still lists.
+        .outerjoin(User, User.id == Subject.owner_id)
+        .where(where)
+    )
+    if order_by is not None:
+        stmt = stmt.order_by(order_by)
+
+    result = await session.execute(stmt)
+    return [
+        _compose_subject_response(
+            subject,
+            document_count=doc_count,
+            member_count=member_count,
+            caller=caller,
+            is_subscribed=is_member,
+            owner_ref=_owner_ref(owner_id, owner_username, owner_full_name, owner_avatar),
+        )
+        for (
+            subject,
+            doc_count,
+            member_count,
+            is_member,
+            owner_id,
+            owner_username,
+            owner_full_name,
+            owner_avatar,
+        ) in result.all()
+    ]
+
+
+async def build_subject_response(
+    session: AsyncSession, subject: Subject, caller: User
+) -> SubjectResponse:
+    """Per-caller SubjectResponse for a single subject (CONTRACTS C3).
+
+    Thin wrapper over :func:`build_subject_responses` so single-subject endpoints
+    (create/update/get/by-owner resolver) share the exact count + owner logic.
+    """
+    rows = await build_subject_responses(
+        session, where=Subject.id == subject.id, caller=caller
+    )
+    return rows[0]
 
 
 def _document_count_subquery():
@@ -132,51 +231,21 @@ async def list_subjects(
 
     Filtering (owned OR subscribed) and the document / member counts are all
     computed in a single SQL query via grouped subqueries — no full-table scan
-    and no per-row count round-trips.
+    and no per-row count round-trips (see ``build_subject_responses``).
     """
-    doc_counts = _document_count_subquery()
-    member_counts = _member_count_subquery()
-    # LEFT JOIN membership for THIS user so we can both filter on it and expose
-    # ``is_subscribed`` without a second query.
-    my_membership = (
+    # Owned OR subscribed. Reuse the caller's membership subquery via a scalar
+    # EXISTS so the WHERE stays a single grouped query inside the shared builder.
+    where = (Subject.owner_id == user.id) | (
         select(SubjectMember.subject_id)
-        .where(SubjectMember.user_id == user.id)
-        .subquery()
-    )
-
-    result = await session.execute(
-        select(
-            Subject,
-            func.coalesce(doc_counts.c.document_count, 0),
-            func.coalesce(member_counts.c.member_count, 0),
-            my_membership.c.subject_id.isnot(None),
-            User.username,
-        )
-        .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
-        .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
-        .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
-        # Join the owner so each row carries its handle (owner-scoped URLs)
-        # without a per-row lookup. Outer join: an unowned space still lists.
-        .outerjoin(User, User.id == Subject.owner_id)
         .where(
-            (Subject.owner_id == user.id)
-            | (my_membership.c.subject_id.isnot(None))
+            SubjectMember.subject_id == Subject.id,
+            SubjectMember.user_id == user.id,
         )
-        .order_by(Subject.name)
+        .exists()
     )
-
-    subjects = [
-        _to_response(
-            subject,
-            document_count=doc_count,
-            member_count=member_count,
-            user=user,
-            is_subscribed=is_member,
-            owner_username=owner_username,
-        )
-        for subject, doc_count, member_count, is_member, owner_username in result.all()
-    ]
-
+    subjects = await build_subject_responses(
+        session, where=where, caller=user, order_by=Subject.name
+    )
     return SubjectListResponse(subjects=subjects)
 
 
@@ -194,45 +263,12 @@ async def list_public_subjects(
     SINGLE query via grouped subqueries — the same pattern as ``list_subjects``.
     (Previously ``member_count`` was fetched per row, an N+1; see CONTRACTS C4.)
     """
-    doc_counts = _document_count_subquery()
-    member_counts = _member_count_subquery()
-    # LEFT JOIN this user's membership so ``is_subscribed`` comes back in the
-    # same query instead of a separate per-request lookup.
-    my_membership = (
-        select(SubjectMember.subject_id)
-        .where(SubjectMember.user_id == user.id)
-        .subquery()
+    subjects = await build_subject_responses(
+        session,
+        where=Subject.is_global.is_(True),
+        caller=user,
+        order_by=Subject.name,
     )
-
-    result = await session.execute(
-        select(
-            Subject,
-            func.coalesce(doc_counts.c.document_count, 0),
-            func.coalesce(member_counts.c.member_count, 0),
-            my_membership.c.subject_id.isnot(None),
-            User.username,
-        )
-        .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
-        .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
-        .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
-        # Owner handle for owner-scoped URLs (single query, no per-row lookup).
-        .outerjoin(User, User.id == Subject.owner_id)
-        .where(Subject.is_global.is_(True))
-        .order_by(Subject.name)
-    )
-
-    subjects = [
-        _to_response(
-            subject,
-            document_count=doc_count,
-            member_count=member_count,
-            user=user,
-            is_subscribed=is_member,
-            owner_username=owner_username,
-        )
-        for subject, doc_count, member_count, is_member, owner_username in result.all()
-    ]
-
     return SubjectListResponse(subjects=subjects)
 
 
@@ -284,14 +320,18 @@ async def create_subject(
         ) from exc
     await session.refresh(subject)
 
-    return _to_response(
-        subject,
-        document_count=0,
-        member_count=0,
-        user=user,
-        # Owner is the creating user, so its handle needs no extra lookup.
-        owner_username=user.username,
+    # Record the creation (best-effort; never fails the mutation). The subject is
+    # already committed above (needed for the 409 race handling), so we append the
+    # event and commit it separately.
+    await record_activity(
+        session,
+        subject_id=subject.id,
+        actor_user_id=user.id,
+        event_type="space_created",
     )
+    await session.commit()
+
+    return await build_subject_response(session, subject, user)
 
 
 @router.patch("/{subject_id}", response_model=SubjectResponse)
@@ -312,12 +352,21 @@ async def update_subject(
 
     updates = data.model_dump(exclude_unset=True)
 
+    # Capture the pre-update values so we can record precise activity events
+    # (rename from/to; publish vs unpublish) for exactly what changed (C5).
+    old_name = subject.name
+    old_is_global = subject.is_global
+    renamed_to: str | None = None
+    published: bool | None = None
+
     if "name" in updates:
         name = updates["name"]
         if name is None or not name.strip():
             raise HTTPException(
                 status_code=422, detail="Space name cannot be empty"
             )
+        if name != old_name:
+            renamed_to = name
         subject.name = name
 
     if "description" in updates:
@@ -330,23 +379,33 @@ async def update_subject(
         # owner check already ran above via ``require_subject_owner``.
         # ``ensure_can_set_global`` is a retained no-op guard. Re-applying the
         # current value is a no-op and always allowed.
-        if new_is_global != subject.is_global:
+        if new_is_global != old_is_global:
             ensure_can_set_global(user, new_is_global)
+            published = new_is_global
         subject.is_global = new_is_global
+
+    # Record activity BEFORE the commit so the events join the same transaction
+    # as the mutation (best-effort; a recording failure never fails the update).
+    if renamed_to is not None:
+        await record_activity(
+            session,
+            subject_id=subject.id,
+            actor_user_id=user.id,
+            event_type="space_renamed",
+            payload={"from": old_name, "to": renamed_to},
+        )
+    if published is not None:
+        await record_activity(
+            session,
+            subject_id=subject.id,
+            actor_user_id=user.id,
+            event_type="space_published" if published else "space_unpublished",
+        )
 
     await session.commit()
     await session.refresh(subject)
 
-    return _to_response(
-        subject,
-        document_count=await _document_count(session, subject.id),
-        member_count=await _member_count(session, subject.id),
-        user=user,
-        # Owner is never a subscriber; _to_response also forces this off for owners.
-        is_subscribed=False,
-        # require_subject_owner guarantees the caller is the owner.
-        owner_username=user.username,
-    )
+    return await build_subject_response(session, subject, user)
 
 
 @router.delete("/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -388,6 +447,51 @@ async def delete_subject(
             )
 
 
+@router.get("/by-owner/{username}/{slug}", response_model=SubjectResponse)
+async def get_subject_by_owner(
+    username: str,
+    slug: str,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    """Owner-scoped Space resolver for the Space page (CONTRACTS C3, DECISIONS D8).
+
+    Resolves the owner by normalized handle (404 unknown), then the subject by
+    ``(owner_id, slug)`` (404 none). If the caller can access it (owner OR member
+    OR the space is public) -> ``200`` with the same per-caller ``SubjectResponse``
+    the list endpoints return. If the subject exists but the caller cannot access
+    it (a private space they neither own nor belong to) -> **403** "This space is
+    private" (distinct from 404 so the Space page shows the invite/lock card vs
+    not-found).
+
+    The 4-segment literal ``by-owner`` path avoids any collision with
+    ``/subjects/{slug}`` and ``/subjects/{subject_id}/...``.
+    """
+    normalized = normalize_username(username)
+    owner = (
+        await session.execute(
+            select(User).where(func.lower(User.username) == normalized)
+        )
+    ).scalar_one_or_none()
+    if owner is None:
+        raise HTTPException(status_code=404, detail="Space not found")
+
+    subject = (
+        await session.execute(
+            select(Subject).where(
+                Subject.owner_id == owner.id, Subject.slug == slug
+            )
+        )
+    ).scalar_one_or_none()
+    if subject is None:
+        raise HTTPException(status_code=404, detail="Space not found")
+
+    if not await subject_accessible(session, subject, user):
+        raise HTTPException(status_code=403, detail="This space is private")
+
+    return await build_subject_response(session, subject, user)
+
+
 @router.get("/{slug}", response_model=SubjectResponse)
 async def get_subject(
     slug: str,
@@ -402,14 +506,7 @@ async def get_subject(
     for API completeness and simply returns any accessible space with that slug.
     """
     subject = await require_subject_access(session, slug=slug, user=user)
-    return _to_response(
-        subject,
-        document_count=await _document_count(session, subject.id),
-        member_count=await _member_count(session, subject.id),
-        user=user,
-        is_subscribed=await is_subject_member(session, subject.id, user.id),
-        owner_username=await _owner_username(session, subject.owner_id),
-    )
+    return await build_subject_response(session, subject, user)
 
 
 @router.post(
@@ -440,6 +537,14 @@ async def subscribe_to_subject(
 
     if not await is_subject_member(session, subject_id, user.id):
         session.add(SubjectMember(subject_id=subject_id, user_id=user.id))
+        # The subscriber IS the actor -> no payload.user (C5); record before commit.
+        await record_activity(
+            session,
+            subject_id=subject_id,
+            actor_user_id=user.id,
+            event_type="member_joined",
+            payload={"via": "subscribe"},
+        )
         await session.commit()
 
 
@@ -474,6 +579,13 @@ async def unsubscribe_from_subject(
     member = result.scalar_one_or_none()
     if member is not None:
         await session.delete(member)
+        # The leaver IS the actor -> no payload.user (C5); record before commit.
+        await record_activity(
+            session,
+            subject_id=subject_id,
+            actor_user_id=user.id,
+            event_type="member_left",
+        )
         await session.commit()
 
 
@@ -533,6 +645,15 @@ async def add_member(
         raise HTTPException(status_code=409, detail="User is already a member")
 
     session.add(SubjectMember(subject_id=subject_id, user_id=target.id))
+    # The owner (actor) adds someone else -> the subject of the event is the added
+    # user, carried in payload.user (C5). Record before commit.
+    await record_activity(
+        session,
+        subject_id=subject_id,
+        actor_user_id=user.id,
+        event_type="member_joined",
+        payload={"via": "added", "user": _user_ref_payload(target)},
+    )
     await session.commit()
 
     return UserSummary.model_validate(target)
@@ -561,5 +682,110 @@ async def remove_member(
     if member is None:
         raise HTTPException(status_code=404, detail="Member not found")
 
+    # Load the removed user for the event payload (owner removes someone else, so
+    # the subject of the event is carried in payload.user — C5).
+    target = (
+        await session.execute(select(User).where(User.id == user_id))
+    ).scalar_one_or_none()
+
     await session.delete(member)
+    await record_activity(
+        session,
+        subject_id=subject_id,
+        actor_user_id=user.id,
+        event_type="member_removed",
+        payload={"user": _user_ref_payload(target)} if target else {},
+    )
     await session.commit()
+
+
+@router.get(
+    "/{subject_id}/members/summary",
+    response_model=MemberSummary,
+)
+async def members_summary(
+    subject_id: int,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    """Member avatar-stack data for a space (CONTRACTS C3).
+
+    Any user with subject access (owner, member, or a community browser of a
+    public space) may read it — it exposes only the email-free ``UserRef`` shape
+    (the owner-only, email-bearing ``GET .../members`` endpoint is unchanged).
+    ``members`` lists the owner first, then up to 11 members; ``count`` is the
+    total number of people with access so the UI can render "+N".
+    """
+    subject = await require_subject_access(session, subject_id=subject_id, user=user)
+
+    members: list[UserRef] = []
+    if subject.owner_id is not None:
+        owner = (
+            await session.execute(select(User).where(User.id == subject.owner_id))
+        ).scalar_one_or_none()
+        if owner is not None:
+            members.append(UserRef.model_validate(owner))
+
+    member_rows = (
+        await session.execute(
+            select(User)
+            .join(SubjectMember, SubjectMember.user_id == User.id)
+            .where(SubjectMember.subject_id == subject_id)
+            .order_by(User.id)
+            .limit(11)
+        )
+    ).scalars().all()
+    members.extend(UserRef.model_validate(u) for u in member_rows)
+
+    total_members = await _member_count(session, subject_id)
+    count = total_members + (1 if subject.owner_id is not None else 0)
+    return MemberSummary(count=count, members=members)
+
+
+@router.get(
+    "/{subject_id}/activity",
+    response_model=list[ActivityEventResponse],
+)
+async def list_activity(
+    subject_id: int,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """Space activity feed, newest-first (CONTRACTS C5).
+
+    Visible to the space **owner or an explicit member only**. A community browser
+    of a *public* space has subject access but is not a member, so they get
+    **403** "Join this space to see its activity" (the feed may mention "Only me"
+    documents). Access is enforced as: subject access AND (owner OR member row).
+    """
+    subject = await require_subject_access(session, subject_id=subject_id, user=user)
+    is_owner = subject.owner_id == user.id
+    if not is_owner and not await is_subject_member(session, subject_id, user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Join this space to see its activity",
+        )
+
+    rows = (
+        await session.execute(
+            select(ActivityEvent, User)
+            .outerjoin(User, User.id == ActivityEvent.actor_user_id)
+            .where(ActivityEvent.subject_id == subject_id)
+            # Newest first; the id tiebreaker keeps ordering deterministic when
+            # several events share a created_at (same-transaction inserts).
+            .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
+            .limit(limit)
+        )
+    ).all()
+
+    return [
+        ActivityEventResponse(
+            id=event.id,
+            event_type=event.event_type,
+            actor=UserRef.model_validate(actor) if actor is not None else None,
+            payload=event.payload or {},
+            created_at=event.created_at,
+        )
+        for event, actor in rows
+    ]

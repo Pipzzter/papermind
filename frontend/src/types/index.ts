@@ -14,6 +14,10 @@ export interface User {
    * the v2 pivot (Session 0) — see backend UserProfile.avatar_url.
    */
   avatar_url: string | null
+  /** Short free-text profile blurb (v3 S2, ≤500 chars); null when unset. */
+  bio: string | null
+  /** Normalized GitHub profile URL `https://github.com/<handle>` (v3 S2); null when unset. */
+  github_url: string | null
   has_gemini_key: boolean
   /** Whether this user is an administrator (may publish globally, delete any subject). */
   is_admin: boolean
@@ -48,6 +52,13 @@ export interface Subject {
    * resolution matches on BOTH owner_username and slug.
    */
   owner_username: string | null
+  /**
+   * Full owner reference (v3 S2, CONTRACTS C4) — the shared UserRef for owner
+   * chips on library / space / profile cards. Present on list, public, resolver
+   * and profile responses; null when the space is unowned. Kept alongside
+   * `owner_username` (used for URL building).
+   */
+  owner?: UserRef | null
   /**
    * Whether the current user has subscribed ("added to my knowledge") this
    * subject. Present on entries from GET /subjects/public; optional elsewhere.
@@ -100,6 +111,12 @@ export interface DocumentInfo {
   uploaded_at: string
   is_global: boolean
   owner_id: number
+  /**
+   * The uploader as a shared UserRef (v3 S2, CONTRACTS C4): `documents.owner_id`
+   * IS the uploader. Null when the owner row was deleted -> render "Unknown".
+   * Present on list + single-document responses.
+   */
+  uploaded_by?: UserRef | null
   /** Parent folder id, or null when the document sits at the subject root. */
   folder_id: number | null
   /** Source format (Session 3); defaults server-side to 'pdf' for legacy rows. */
@@ -460,5 +477,60 @@ export interface InviteAcceptResponse {
   slug: string
   name: string
   already_member: boolean
+}
+
+// ===========================================================================
+// --- v3 (S2): profiles / attribution ---
+// Session 2 (profiles, attribution & activity feed). Session 1 adds a SEPARATE
+// invites region alongside this one — keep the boundaries clean for merge.
+// See CONTRACTS C3/C4/C5/C8. (UserRef lives in the S0 region above; the
+// User.bio/github_url, Subject.owner and DocumentInfo.uploaded_by field
+// additions are inline on their interfaces, tagged "v3 S2".)
+// ===========================================================================
+
+/** Honest profile counters (no vanity metrics) — part of PublicProfile. */
+export interface ProfileStats {
+  public_spaces: number
+  shared_documents: number
+}
+
+/**
+ * Public profile payload from GET /users/{username} (`/u/:username` page).
+ * Never carries email/private data (DECISIONS D4/D5). `spaces` are the user's
+ * OWNED public spaces (same shape as GET /subjects/public rows).
+ */
+export interface PublicProfile {
+  username: string
+  full_name: string | null
+  avatar_url: string | null
+  bio: string | null
+  github_url: string | null
+  created_at: string
+  stats: ProfileStats
+  spaces: Subject[]
+}
+
+/**
+ * One row of a space's activity feed (GET /subjects/{id}/activity), newest
+ * first. `event_type` is an open string (forward-compatible; unknown types
+ * render generically). For member add/remove the affected user is in
+ * `payload.user` (UserRef-shaped). See CONTRACTS C5 and utils/activity.ts.
+ */
+export interface ActivityEventInfo {
+  id: number
+  event_type: string
+  actor: UserRef | null
+  payload: Record<string, unknown>
+  created_at: string
+}
+
+/**
+ * Member avatar-stack data (GET /subjects/{id}/members/summary): `members`
+ * lists the owner first then up to 11 members; `count` is the total people
+ * with access so the UI can render "+N".
+ */
+export interface MemberSummary {
+  count: number
+  members: UserRef[]
 }
 

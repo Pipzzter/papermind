@@ -8,6 +8,7 @@ import AlertBanner from '@/components/ui/AlertBanner.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import SubjectMembers from '@/components/profile/SubjectMembers.vue'
 import NewSubjectModal from '@/components/home/NewSubjectModal.vue'
+import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 
 const auth = useAuthStore()
 
@@ -24,6 +25,7 @@ const keySaving = ref(false)
 const keyRemoving = ref(false)
 const keyMessage = ref('')
 const keyError = ref('')
+const showRemoveKeyConfirm = ref(false)
 
 // --- Gemini key reveal (eye toggle, DECISIONS D5) ---
 // The stored key is encrypted with a reversible cipher, so its owner can reveal
@@ -65,7 +67,7 @@ async function loadSubjects() {
   } catch (e) {
     console.error('Failed to load subjects:', e)
     subjectsError.value =
-      e instanceof Error ? e.message : 'Could not load your subjects. Please try again.'
+      e instanceof Error ? e.message : 'Could not load your spaces. Please try again.'
   } finally {
     subjectsLoading.value = false
   }
@@ -101,8 +103,6 @@ async function saveKey() {
 }
 
 async function removeKey() {
-  // FUTURE(S5): wrap this in a ConfirmModal (destructive-confirm) — Session 5
-  // owns the confirm dialog; not built here to avoid overlap.
   if (keyRemoving.value) return
   keyRemoving.value = true
   keyMessage.value = ''
@@ -111,6 +111,7 @@ async function removeKey() {
     await usersApi.removeGeminiKey()
     await auth.fetchMe()
     revealedKey.value = null
+    showRemoveKeyConfirm.value = false
     keyMessage.value = 'Gemini API key removed.'
   } catch (e) {
     keyError.value = e instanceof Error ? e.message : 'Failed to remove key.'
@@ -142,7 +143,7 @@ function onSubjectDeleted(subjectId: number) {
         Settings
       </span>
       <h1 class="text-3xl font-bold tracking-tight text-ink">Your profile</h1>
-      <p class="mt-2 text-ink-muted">Manage your account, API key, and shared subjects.</p>
+      <p class="mt-2 text-ink-muted">Manage your account, API key, and shared spaces.</p>
     </header>
 
     <div class="space-y-6">
@@ -260,7 +261,7 @@ function onSubjectDeleted(subjectId: number) {
           type="button"
           class="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-danger transition-opacity hover:opacity-80 disabled:opacity-50"
           :disabled="keyRemoving"
-          @click="removeKey"
+          @click="showRemoveKeyConfirm = true"
         >
           <AppIcon :name="keyRemoving ? 'spinner' : 'trash'" class="h-4 w-4" :class="keyRemoving ? 'animate-spin' : ''" />
           Remove key
@@ -273,15 +274,15 @@ function onSubjectDeleted(subjectId: number) {
           <div>
             <h2 class="flex items-center gap-2 text-lg font-semibold text-ink">
               <AppIcon name="users" class="h-5 w-5 text-accent-soft" />
-              My subjects &amp; sharing
+              My spaces &amp; sharing
             </h2>
             <p class="mt-1.5 text-sm text-ink-muted">
-              Subjects you own. Add members by email to share access.
+              Spaces you own. Add members by email to share access.
             </p>
           </div>
           <button type="button" class="btn-primary shrink-0 px-3.5 py-2 text-sm" @click="showNewSubject = true">
             <AppIcon name="plus" class="h-4 w-4" />
-            <span class="hidden sm:inline">New subject</span>
+            <span class="hidden sm:inline">New space</span>
           </button>
         </div>
 
@@ -296,7 +297,7 @@ function onSubjectDeleted(subjectId: number) {
             class="flex flex-col items-center rounded-xl2 border border-danger/40 bg-danger/10 px-6 py-8 text-center"
           >
             <AppIcon name="alert" class="h-6 w-6 text-danger" />
-            <p class="mt-2 text-sm font-medium text-danger">Couldn't load your subjects</p>
+            <p class="mt-2 text-sm font-medium text-danger">Couldn't load your spaces</p>
             <p class="mt-1 max-w-sm text-xs text-ink-muted">{{ subjectsError }}</p>
             <button type="button" class="btn-ghost mt-4 px-4 py-2 text-sm" @click="loadSubjects">
               <AppIcon name="spinner" class="h-4 w-4" />
@@ -311,9 +312,9 @@ function onSubjectDeleted(subjectId: number) {
             <span class="grid h-12 w-12 place-items-center rounded-xl border border-line bg-surface-strong text-ink-muted">
               <AppIcon name="book" class="h-6 w-6" />
             </span>
-            <p class="mt-3 text-sm font-medium text-ink">You don't own any subjects yet</p>
+            <p class="mt-3 text-sm font-medium text-ink">You don't own any spaces yet</p>
             <p class="mt-1 max-w-sm text-sm text-ink-muted">
-              Create a subject to upload materials and share it with classmates.
+              Create a space to upload materials and share it with classmates.
             </p>
           </div>
 
@@ -329,6 +330,18 @@ function onSubjectDeleted(subjectId: number) {
         </div>
       </section>
     </div>
+
+    <ConfirmModal
+      v-if="showRemoveKeyConfirm"
+      title="Remove Gemini API key?"
+      message="Chat, uploads, and study generation will stop working until you add a key again. You can re-enter it any time."
+      confirm-label="Remove key"
+      danger
+      :loading="keyRemoving"
+      :error="keyError"
+      @confirm="removeKey"
+      @cancel="showRemoveKeyConfirm = false"
+    />
 
     <NewSubjectModal
       v-if="showNewSubject"

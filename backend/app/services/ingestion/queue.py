@@ -155,25 +155,38 @@ class IngestionQueue:
                 )
 
     async def _recover_interrupted(self) -> None:
-        """Mark any doc stuck in pending/processing as failed (restart recovery)."""
-        async with self._session_factory() as session:
-            result = await session.execute(
-                update(Document)
-                .where(Document.status.in_(list(IngestionStatus.ACTIVE)))
-                .values(
-                    status=IngestionStatus.FAILED,
-                    error_message=RESTART_INTERRUPT_MESSAGE,
+        """Mark any doc stuck in pending/processing as failed (restart recovery).
+
+        Best-effort: if the database is unreachable or not yet migrated (e.g. a
+        fresh volume before ``alembic upgrade head`` has run), log a warning and
+        continue so the app still starts. The container must never crash-loop
+        just because the schema isn't up — you can migrate from inside it.
+        """
+        try:
+            async with self._session_factory() as session:
+                result = await session.execute(
+                    update(Document)
+                    .where(Document.status.in_(list(IngestionStatus.ACTIVE)))
+                    .values(
+                        status=IngestionStatus.FAILED,
+                        error_message=RESTART_INTERRUPT_MESSAGE,
+                    )
+                    .returning(Document.id)
                 )
-                .returning(Document.id)
+                recovered = [row[0] for row in result.all()]
+                await session.commit()
+                if recovered:
+                    logger.warning(
+                        "Recovered %d interrupted document(s) -> failed: %s",
+                        len(recovered),
+                        recovered,
+                    )
+        except Exception:  # noqa: BLE001 - startup must survive an unmigrated/unreachable DB
+            logger.warning(
+                "Ingestion startup recovery skipped: the database is unreachable "
+                "or not migrated yet. Run 'alembic upgrade head'. Continuing startup.",
+                exc_info=True,
             )
-            recovered = [row[0] for row in result.all()]
-            await session.commit()
-            if recovered:
-                logger.warning(
-                    "Recovered %d interrupted document(s) -> failed: %s",
-                    len(recovered),
-                    recovered,
-                )
 
 
 async def _mark_failed(

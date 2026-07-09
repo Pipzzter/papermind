@@ -18,6 +18,7 @@ from slowapi.middleware import SlowAPIMiddleware
 
 settings = get_settings()
 setup_logging(getattr(logging, settings.log_level.upper(), logging.INFO))
+logger = logging.getLogger(__name__)
 
 # Ensure upload directory exists (documents are written here and served through
 # the authenticated endpoints in routers/documents.py — NOT via a static mount).
@@ -28,13 +29,27 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Startup: recover any documents left mid-ingestion by a prior crash, then
-    # start the in-process ingestion worker pool.
-    await start_ingestion_queue()
+    # start the in-process ingestion worker pool. Guarded so a database that is
+    # unreachable or not yet migrated can never crash-loop the whole app — it
+    # boots (degraded) and you can run 'alembic upgrade head' from inside the
+    # running container, then restart to enable background ingestion.
+    try:
+        await start_ingestion_queue()
+    except Exception:  # noqa: BLE001 - never let startup take down the app
+        logger.warning(
+            "Ingestion queue failed to start (database unreachable or not "
+            "migrated?). The app is starting without background ingestion; run "
+            "migrations and restart to enable it.",
+            exc_info=True,
+        )
     try:
         yield
     finally:
         # Shutdown: drain in-flight/queued ingestion jobs and stop workers.
-        await stop_ingestion_queue()
+        try:
+            await stop_ingestion_queue()
+        except Exception:  # noqa: BLE001 - shutdown must stay quiet
+            logger.warning("Ingestion queue shutdown error (ignored).", exc_info=True)
 
 
 def create_app() -> FastAPI:

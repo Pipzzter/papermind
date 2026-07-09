@@ -28,8 +28,8 @@ import json
 import logging
 from typing import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
@@ -38,10 +38,12 @@ from app.core.ratelimit import CHAT_RATE_LIMIT, limiter
 from app.db.session import get_session
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.subject import Subject
 from app.schemas.chat import (
     ChatRequest,
     ConversationDetailResponse,
     ConversationResponse,
+    ConversationSummary,
     ConversationUpdate,
     MessageResponse,
     PageChatRequest,
@@ -178,6 +180,50 @@ async def chat_about_page(
     return StreamingResponse(
         stream, media_type="text/event-stream", headers=_SSE_HEADERS
     )
+
+
+@router.get("/conversations", response_model=list[ConversationSummary])
+async def list_all_conversations(
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    """List the caller's conversations across ALL spaces (CONTRACTS C6).
+
+    Powers the ChatGPT-style global sidebar: owner-scoped, ordered by latest
+    activity (newest first). ``updated_at`` is derived per row from the latest
+    message time via a correlated subquery — ``coalesce``d to the conversation's
+    own ``created_at`` for an empty (no-message-yet) conversation — so no
+    ``updated_at`` column / migration is needed. ``subject_name`` is joined in so
+    each row can show a space subtitle in one request.
+    """
+    last_message_at = (
+        select(func.max(Message.created_at))
+        .where(Message.conversation_id == Conversation.id)
+        .correlate(Conversation)
+        .scalar_subquery()
+    )
+    updated_at = func.coalesce(last_message_at, Conversation.created_at)
+
+    result = await session.execute(
+        select(Conversation, Subject.name, updated_at.label("updated_at"))
+        .join(Subject, Subject.id == Conversation.subject_id)
+        .where(Conversation.user_id == user.id)
+        .order_by(updated_at.desc(), Conversation.id.desc())
+        .limit(limit)
+    )
+
+    return [
+        ConversationSummary(
+            id=conversation.id,
+            subject_id=conversation.subject_id,
+            subject_name=subject_name,
+            title=conversation.title,
+            created_at=str(conversation.created_at),
+            updated_at=str(updated_at_value),
+        )
+        for conversation, subject_name, updated_at_value in result.all()
+    ]
 
 
 async def _load_owned_conversation(

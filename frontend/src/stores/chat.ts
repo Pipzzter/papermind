@@ -6,23 +6,36 @@
  * - the active conversation id + its message list,
  * - streaming state (+ the AbortController backing the cancel button),
  * - a per-subject cache of the user's conversations (for the history panel),
- * - the "needs Gemini key" flag surfaced on a 403 so the UI can show a banner,
+ * - the "needs an AI key" flag surfaced on a 403 so the UI can show a banner,
+ * - the active `ChatScope` (v5 · #10) — what the next turn is allowed to look at,
  * - last-open conversation persistence per subject (localStorage) so a refresh
  *   restores the conversation you were in.
  *
  * Sending goes through the SSE streaming endpoints: a placeholder assistant
  * message is appended, then `delta` events grow its `content` in place and the
  * final `sources` event swaps in citations.
+ *
+ * SCOPE (v5 · ORCHESTRATOR C4/C5). There used to be two senders — `sendMessage`
+ * for subject/folder chat and `sendPageQuestion` for the vision agent — and the
+ * *composer* decided which one to call based on whether a document happened to
+ * be open. That is exactly the hijack report #10 described, so both collapsed
+ * into one `sendMessage(..., scope)`; `chatApi.streamMessage` owns the
+ * scope→endpoint mapping. The scope itself lives here because it is per
+ * conversation: the server persists it (last turn wins) and hands it back on
+ * open, so re-entering a chat restores the chip you left it on.
  */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { chatApi } from '@/api/services'
 import { ApiError, type SseEvent } from '@/api/client'
-import type {
-  MessageInfo,
-  SourceReference,
-  ConversationInfo,
-  ConversationSummary,
+import {
+  WHOLE_SPACE_SCOPE,
+  type AiProvider,
+  type ChatScope,
+  type MessageInfo,
+  type SourceReference,
+  type ConversationInfo,
+  type ConversationSummary,
 } from '@/types'
 
 const LAST_CONV_PREFIX = 'papermind_last_conv_'
@@ -58,8 +71,25 @@ export const useChatStore = defineStore('chat', () => {
   const streaming = ref(false)
   /** True after the first delta of the current stream (hides the indicator). */
   const streamStarted = ref(false)
-  /** Set when a send fails with 403 (missing Gemini key) so the UI can banner. */
+  /** Set when a send fails with 403 (no AI key at all) so the UI can banner. */
   const needsKey = ref(false)
+
+  /**
+   * What the next turn may look at. Defaults to the whole space and is NEVER
+   * null — an empty chip is the bug we are fixing. Restored from the server on
+   * `openConversation`, reset by `reset()` / `newChat()`.
+   */
+  const scope = ref<ChatScope>({ ...WHOLE_SPACE_SCOPE })
+
+  /** Replace the active scope (the composer's scope bar drives this). */
+  function setScope(next: ChatScope): void {
+    scope.value = next
+  }
+
+  /** Widen back to the whole space (the composer's "Clear", and every reset). */
+  function resetScope(): void {
+    scope.value = { ...WHOLE_SPACE_SCOPE }
+  }
 
   /** Per-subject conversation lists for the history panel. */
   const conversationsBySubject = ref<Map<number, ConversationInfo[]>>(new Map())
@@ -93,6 +123,7 @@ export const useChatStore = defineStore('chat', () => {
     conversationId.value = null
     streamStarted.value = false
     needsKey.value = false
+    resetScope()
   }
 
   /** Start a brand-new conversation for a subject (clears the pane). */
@@ -135,6 +166,12 @@ export const useChatStore = defineStore('chat', () => {
     conversationId.value = id
     needsKey.value = false
     streamStarted.value = false
+    // Restore the scope this conversation was last used with (server-persisted,
+    // server-labelled). `scope` is optional on the wire on purpose: an older
+    // server, or a response cached before v5, must not blank the chip. A
+    // conversation whose folder/document was deleted comes back already degraded
+    // to kind 'subject' / "Whole space" — render it as-is, no special case here.
+    scope.value = detail.conversation.scope ?? { ...WHOLE_SPACE_SCOPE }
     writeLastConv(subjectId, id)
   }
 
@@ -185,14 +222,22 @@ export const useChatStore = defineStore('chat', () => {
       created_at: new Date().toISOString(),
     })
 
-    const assistant: MessageInfo = {
+    messages.value.push({
       id: nextMessageId(),
       role: 'assistant',
       content: '',
       sources: null,
       created_at: new Date().toISOString(),
-    }
-    messages.value.push(assistant)
+    })
+
+    // Mutate the assistant bubble through the array element, NOT through the
+    // object literal we just pushed. `messages` is a deep ref: it stores the raw
+    // object and hands back a reactive proxy on read. Writing to the raw object
+    // updates the data but notifies nothing, so the UI would repaint only when
+    // some *other* ref changed — which is exactly the "one token, then the whole
+    // message at once" bug. Writing through this proxy notifies per delta.
+    // Non-null: the push immediately above guarantees this element exists.
+    const assistant = messages.value[messages.value.length - 1]!
 
     streaming.value = true
     streamStarted.value = false
@@ -221,7 +266,9 @@ export const useChatStore = defineStore('chat', () => {
       if (e instanceof DOMException && e.name === 'AbortError') {
         if (!assistant.content) messages.value.pop()
       } else if (e instanceof ApiError && e.status === 403) {
-        // Missing Gemini key: drop the empty bubbles, raise the banner flag.
+        // No AI key at all: drop the empty bubbles, raise the banner flag.
+        // (A 422 — "you asked for a provider you have no key for" — is NOT a
+        // key-less account, so it falls through to the generic error path.)
         needsKey.value = true
         messages.value.pop() // assistant placeholder
         messages.value.pop() // user message (re-shown via banner context)
@@ -262,46 +309,57 @@ export const useChatStore = defineStore('chat', () => {
     return user.content
   }
 
-  /** Send a subject/folder-scoped message and stream the answer. */
+  /**
+   * Send one scoped message and stream the answer. THE single send path.
+   *
+   * `scope` defaults to whatever the composer's chip currently shows. It is the
+   * only thing that decides which endpoint runs — `chatApi.streamMessage` maps
+   * `subject`/`folder`/`document` onto `POST /chat/` (attaching at most one of
+   * `folder_id`/`document_id`, because sending both is a 422) and `page` onto
+   * `POST /chat/page`'s vision agent.
+   *
+   * `subjectId` is still required even for a `page` turn: the page endpoint does
+   * not take one, but the store needs it to remember the last-open conversation
+   * and to refresh the right history list afterwards.
+   *
+   * `provider` is the per-request override picked in the composer; null/omitted
+   * lets the server use the account default. Asking for a provider the user has
+   * no key for is a deliberate 422 (never a silent fallback), so it surfaces as
+   * a normal error rather than the "add a key" banner.
+   */
   async function sendMessage(params: {
     message: string
     subjectId: number
-    folderId: number | null
+    scope?: ChatScope | null
+    provider?: AiProvider | null
   }): Promise<void> {
     if (streaming.value) return
-    abortController = new AbortController()
-    const stream = chatApi.streamMessage(
-      {
-        message: params.message,
-        subject_id: params.subjectId,
-        folder_id: params.folderId,
-        conversation_id: conversationId.value,
-      },
-      abortController.signal,
-    )
+    const turnScope = params.scope ?? scope.value
+    const controller = new AbortController()
+    let stream: AsyncGenerator<SseEvent>
+    try {
+      // Throws synchronously for a malformed 'page' scope (missing document id
+      // or page number). Build the stream BEFORE arming `abortController` so a
+      // rejected send never leaves a stale controller behind to cancel the next.
+      stream = chatApi.streamMessage(
+        {
+          message: params.message,
+          subject_id: params.subjectId,
+          conversation_id: conversationId.value,
+          provider: params.provider ?? null,
+        },
+        controller.signal,
+        turnScope,
+      )
+    } catch (e) {
+      controller.abort()
+      throw e
+    }
+    abortController = controller
+    // Keep the chip in step with what was actually just sent (matters when a
+    // caller passes an explicit scope, e.g. "Ask about this page").
+    scope.value = turnScope
     await _runStream(stream, params.message, params.subjectId)
-  }
-
-  /** Send an "ask about this page" question and stream the answer. */
-  async function sendPageQuestion(params: {
-    message: string
-    subjectId: number
-    documentId: number
-    pageNumber: number
-    displayContent: string
-  }): Promise<void> {
-    if (streaming.value) return
-    abortController = new AbortController()
-    const stream = chatApi.streamPageQuestion(
-      {
-        message: params.message,
-        document_id: params.documentId,
-        page_number: params.pageNumber,
-        conversation_id: conversationId.value,
-      },
-      abortController.signal,
-    )
-    await _runStream(stream, params.displayContent, params.subjectId)
   }
 
   /** Rename a conversation and update BOTH the per-subject cache and the global
@@ -343,9 +401,12 @@ export const useChatStore = defineStore('chat', () => {
     streaming,
     streamStarted,
     needsKey,
+    scope,
     hasMessages,
     conversations,
     conversationsFor,
+    setScope,
+    resetScope,
     reset,
     newChat,
     loadConversations,
@@ -354,7 +415,6 @@ export const useChatStore = defineStore('chat', () => {
     restoreLastConversation,
     abort,
     sendMessage,
-    sendPageQuestion,
     popFailedTurnForRetry,
     renameConversation,
     deleteConversation,

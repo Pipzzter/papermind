@@ -34,7 +34,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const materials = useMaterialsStore()
 const chat = useChatStore()
-const { isOpen, open, close, toggle } = useQuickSwitcher()
+const { isOpen, close, toggle } = useQuickSwitcher()
 
 const query = ref('')
 const activeIndex = ref(0)

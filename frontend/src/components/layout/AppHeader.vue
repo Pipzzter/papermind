@@ -1,50 +1,50 @@
 <script setup lang="ts">
 /**
- * AppHeader v2 (Paper & Ink — CONTRACTS C6 / DESIGN §8.6).
+ * AppHeader v4 — the ONE header (refactor-v4 · 02-shell-nav-theme).
  *
- * Sticky header: BrandMark (-> /) on the left, the center-left nav links
- * (Home · Library · Chat · Study — Home always, the rest authed-gated), then the
- * ThemeToggle and UserMenu on the right. Active links get a 2px accent underline.
+ * There is a single variant now: the old `compact` chat bar is the app-wide
+ * shell. Full-width, 56px tall (`h-14`, published as `--app-header-h` in
+ * main.css), sticky, translucent. It is mounted exactly once by DefaultLayout —
+ * pages never mount their own header; they publish a breadcrumb through
+ * `useHeaderContext()` (ORCHESTRATOR C2) which the router clears on navigation.
  *
- * `compact` (Session 5 mounts it in chat): shrinks the height 64 -> 52px, runs
- * full-width, collapses the center links behind a "☰" popover under 1024px, and
- * renders the `#context` slot (e.g. the chat space breadcrumb) beside the brand.
- * Non-compact rendering on existing pages is otherwise unchanged.
+ * Layout: BrandMark -> crumbs · nav (Home · Discover · Chat) · ThemeToggle,
+ * session-retry affordance, UserMenu. `Study` is gone from the nav — Learn now
+ * lives inside a Space.
  */
-import { ref, onBeforeUnmount } from 'vue'
+import { ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { useHeaderContext } from '@/composables/useHeaderContext'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ThemeToggle from '@/components/ui/ThemeToggle.vue'
 import UserMenu from '@/components/layout/UserMenu.vue'
 
-withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
+/** The icon-name union AppIcon accepts (it isn't exported, so derive it). */
+type AppIconName = InstanceType<typeof AppIcon>['$props']['name']
 
 const auth = useAuthStore()
+const { crumbs } = useHeaderContext()
 
-type NavLink = { to: string; label: string; icon: 'home' | 'layers' | 'chat' | 'graduation'; exact?: boolean; always?: boolean }
+/** Crumb icons arrive as plain strings (C2); narrow them for AppIcon. */
+function iconName(icon: string): AppIconName {
+  return icon as AppIconName
+}
+
+type NavLink = {
+  to: string
+  label: string
+  icon: AppIconName
+  exact?: boolean
+  always?: boolean
+}
 const NAV_LINKS: NavLink[] = [
   { to: '/', label: 'Home', icon: 'home', exact: true, always: true },
-  { to: '/library', label: 'Library', icon: 'layers' },
+  { to: '/library', label: 'Discover', icon: 'compass' },
   { to: '/chat', label: 'Chat', icon: 'chat' },
-  { to: '/study', label: 'Study', icon: 'graduation' },
 ]
 /** Utilities applied to an active link (ink text + revealed underline). */
 const ACTIVE = 'text-ink after:opacity-100'
-
-// Compact-mode "☰" popover (only used under lg when compact).
-const menuOpen = ref(false)
-function closeMenu() {
-  menuOpen.value = false
-}
-function toggleMenu() {
-  menuOpen.value = !menuOpen.value
-}
-function onWindowClick() {
-  if (menuOpen.value) closeMenu()
-}
-window.addEventListener('click', onWindowClick)
-onBeforeUnmount(() => window.removeEventListener('click', onWindowClick))
 
 // Session unreachable on bootstrap: offer a retry instead of a bogus "?"
 const retryingSession = ref(false)
@@ -63,85 +63,74 @@ async function retrySession() {
   <header
     class="sticky top-0 z-30 border-b border-line-soft bg-canvas/85 backdrop-blur-xl supports-[backdrop-filter]:bg-canvas/70"
   >
-    <div
-      class="flex items-center gap-3"
-      :class="compact ? 'px-4 py-2.5' : 'mx-auto max-w-7xl px-4 py-3.5 sm:px-6'"
-    >
-      <!-- Left: brand (+ optional context breadcrumb in compact mode) -->
+    <div class="flex h-14 items-center gap-2 px-4 sm:gap-3">
+      <!-- Left: brand -->
       <RouterLink
         to="/"
         class="shrink-0 rounded-lg transition-opacity hover:opacity-90 focus-visible:opacity-90"
         aria-label="PaperMind home"
       >
-        <BrandMark :size="compact ? 'sm' : 'md'" />
+        <BrandMark size="sm" />
       </RouterLink>
 
-      <div v-if="$slots.context" class="min-w-0 flex-1">
-        <slot name="context" />
-      </div>
-
-      <!-- Center-left: inline nav links (collapsed under lg when compact) -->
+      <!-- Page-published breadcrumb (useHeaderContext). Truncates hard so the
+           header keeps its shape no matter how long a space name is. -->
       <nav
-        class="items-center gap-1"
-        :class="compact ? 'hidden lg:flex' : 'flex'"
+        v-if="crumbs.length"
+        class="flex min-w-0 max-w-[45vw] items-center gap-1 text-sm text-ink-muted"
+        aria-label="Breadcrumb"
       >
+        <template v-for="(crumb, i) in crumbs" :key="`${i}-${crumb.label}`">
+          <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+          <RouterLink
+            v-if="crumb.to"
+            :to="crumb.to"
+            class="inline-flex min-w-0 items-center gap-1.5 rounded-lg px-1 py-0.5 transition-colors hover:text-ink"
+            :class="i === crumbs.length - 1 ? 'font-medium text-ink' : ''"
+            :title="crumb.label"
+          >
+            <AppIcon
+              v-if="crumb.icon"
+              :name="iconName(crumb.icon)"
+              class="h-4 w-4 shrink-0 text-ink-muted"
+            />
+            <span class="truncate">{{ crumb.label }}</span>
+          </RouterLink>
+          <span
+            v-else
+            class="inline-flex min-w-0 items-center gap-1.5 px-1 py-0.5"
+            :class="i === crumbs.length - 1 ? 'font-medium text-ink' : ''"
+            :title="crumb.label"
+          >
+            <AppIcon
+              v-if="crumb.icon"
+              :name="iconName(crumb.icon)"
+              class="h-4 w-4 shrink-0 text-ink-muted"
+            />
+            <span class="truncate">{{ crumb.label }}</span>
+          </span>
+        </template>
+      </nav>
+
+      <!-- Centre-left nav: labels from md up, icon-only below -->
+      <nav class="flex shrink-0 items-center gap-0.5 sm:gap-1" aria-label="Main">
         <template v-for="link in NAV_LINKS" :key="link.to">
           <RouterLink
             v-if="link.always || auth.isAuthenticated"
             :to="link.to"
-            class="relative inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-ink-muted transition-colors hover:text-ink after:pointer-events-none after:absolute after:inset-x-3 after:-bottom-1.5 after:h-0.5 after:rounded-full after:bg-accent after:opacity-0 after:transition-opacity"
+            class="relative inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium text-ink-muted transition-colors hover:text-ink md:px-3 after:pointer-events-none after:absolute after:inset-x-2.5 after:bottom-0.5 after:h-0.5 after:rounded-full after:bg-accent after:opacity-0 after:transition-opacity md:after:inset-x-3"
             :active-class="link.exact ? undefined : ACTIVE"
             :exact-active-class="link.exact ? ACTIVE : undefined"
+            :title="link.label"
           >
             <AppIcon :name="link.icon" class="h-4 w-4" />
-            <span :class="compact ? '' : 'hidden sm:inline'">{{ link.label }}</span>
+            <span class="hidden md:inline">{{ link.label }}</span>
           </RouterLink>
         </template>
       </nav>
 
       <!-- Right cluster -->
-      <div class="ml-auto flex items-center gap-1.5 sm:gap-2">
-        <!-- Compact: "☰" popover trigger for the collapsed links -->
-        <div v-if="compact" class="relative lg:hidden" @click.stop @keydown.esc="closeMenu">
-          <button
-            type="button"
-            class="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface-soft text-ink-soft transition-colors hover:border-line-strong hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-            :aria-expanded="menuOpen"
-            aria-haspopup="menu"
-            aria-label="Navigation menu"
-            @click="toggleMenu"
-          >
-            <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16" />
-            </svg>
-          </button>
-          <transition
-            enter-active-class="transition duration-150 ease-out"
-            enter-from-class="opacity-0 -translate-y-1"
-            enter-to-class="opacity-100 translate-y-0"
-            leave-active-class="transition duration-100 ease-in"
-            leave-from-class="opacity-100 translate-y-0"
-            leave-to-class="opacity-0 -translate-y-1"
-          >
-            <div v-if="menuOpen" class="card absolute right-0 mt-2 w-52 overflow-hidden p-1.5 shadow-elevated" role="menu">
-              <template v-for="link in NAV_LINKS" :key="link.to">
-                <RouterLink
-                  v-if="link.always || auth.isAuthenticated"
-                  :to="link.to"
-                  class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink"
-                  :active-class="link.exact ? undefined : 'bg-surface-soft text-ink'"
-                  :exact-active-class="link.exact ? 'bg-surface-soft text-ink' : undefined"
-                  role="menuitem"
-                  @click="closeMenu"
-                >
-                  <AppIcon :name="link.icon" class="h-4 w-4 text-ink-muted" />
-                  {{ link.label }}
-                </RouterLink>
-              </template>
-            </div>
-          </transition>
-        </div>
-
+      <div class="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
         <ThemeToggle />
 
         <!-- Session unreachable on bootstrap: offer a retry instead of a bogus "?" -->
@@ -153,7 +142,11 @@ async function retrySession() {
           title="Couldn't reach the server — retry loading your account"
           @click="retrySession"
         >
-          <AppIcon :name="retryingSession ? 'spinner' : 'refresh'" class="h-3.5 w-3.5" :class="retryingSession ? 'animate-spin' : ''" />
+          <AppIcon
+            :name="retryingSession ? 'spinner' : 'refresh'"
+            class="h-3.5 w-3.5"
+            :class="retryingSession ? 'animate-spin' : ''"
+          />
           <span class="hidden sm:inline">Reconnect</span>
         </button>
 

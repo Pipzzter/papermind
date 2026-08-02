@@ -31,5 +31,11 @@ loguru==0.7.3
 anyio==4.14.1
 tenacity==9.1.4
 google-genai==2.10.0
+# OpenAI SDK — the second generation provider, and the ONLY embedding provider.
+# Embeddings always run on the server's OPENAI_API_KEY so every vector in the
+# index comes from one model (see app/services/ingestion/embedder.py); chat and
+# the other generation steps pick a provider per user via
+# app/services/agents/providers/orchestrator.py.
+openai==2.50.0
 pgvector==0.4.2
 PyMuPDF==1.28.0

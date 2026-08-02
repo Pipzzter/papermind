@@ -25,9 +25,11 @@ _UNIQ = iter(range(1, 1_000_000))
 class _FakeQueue:
     def __init__(self) -> None:
         self.enqueued: list[tuple[int, str | None]] = []
+        self.enqueued_providers: list[str | None] = []
 
-    async def enqueue(self, document_id: int, api_key=None) -> None:
+    async def enqueue(self, document_id: int, api_key=None, provider=None) -> None:
         self.enqueued.append((document_id, api_key))
+        self.enqueued_providers.append(provider)
 
 
 def _pdf_bytes() -> bytes:

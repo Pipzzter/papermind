@@ -66,6 +66,11 @@ html[data-theme="dark"] {
   --color-ink-muted: var(--pm-ink-muted);     --color-ink-faint: var(--pm-ink-faint);
   --color-accent: var(--pm-accent);           --color-accent-strong: var(--pm-accent-strong);
   --color-accent-soft: var(--pm-accent-soft); --color-accent-ink: var(--pm-accent-ink);
+  /* Foreground ON an accent / accent-gradient fill. Deliberately NOT
+     theme-reactive: the coral fill is identical in both themes, so the text on
+     it must be too. Same value `.btn-primary` uses below — always write
+     `text-on-accent`, never a raw hex in a class attribute. */
+  --color-on-accent: #fff8f0;
   --color-amber: var(--pm-amber);             --color-amber-strong: var(--pm-amber-strong);
   --color-success: var(--pm-success);         --color-success-soft: var(--pm-success-soft);
   --color-danger: var(--pm-danger);           --color-warn: var(--pm-warn);
@@ -133,6 +138,12 @@ html[data-theme="dark"] {
    Base layer
    =========================================================================== */
 @layer base {
+  :root {
+    /* Height of the single AppHeader (h-14). Full-height shells subtract it:
+       `h-[calc(100dvh-var(--app-header-h))]`. Keep in sync with AppHeader. */
+    --app-header-h: 3.5rem;
+  }
+
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -210,7 +221,7 @@ html[data-theme="dark"] {
     gap: 0.5rem;
     font-weight: 600;
     font-size: 0.9375rem;
-    color: #fff8f0;
+    color: var(--color-on-accent);
     background: var(--color-accent);
     border: 1px solid transparent;
     border-radius: var(--radius-xl2);
@@ -293,7 +304,7 @@ html[data-theme="dark"] {
     justify-content: center;
     gap: 0.5rem;
     font-weight: 600;
-    color: #fff8f0;
+    color: var(--color-on-accent);
     background: var(--color-danger);
     border: 1px solid transparent;
     border-radius: var(--radius-xl2);
@@ -322,6 +333,52 @@ html[data-theme="dark"] {
     border: 1px solid var(--color-line);
     border-radius: var(--radius-xl3);
     box-shadow: var(--shadow-soft);
+  }
+
+  /* Space row (v4): the GitHub-repo-style row shared by Home + Discover.
+     Flatter than `.card` (rows stack), lifts to surface-hover on hover, and
+     shows an accent ring when anything inside it takes focus. */
+  .row-card {
+    display: block;
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xl2);
+    transition:
+      background 0.18s ease,
+      border-color 0.18s ease,
+      box-shadow 0.18s ease;
+  }
+  .row-card:hover {
+    background: var(--color-surface-hover);
+    border-color: var(--color-line-strong);
+  }
+  .row-card:focus-within {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 50%, transparent);
+  }
+
+  /* Small pill for Public/Private/Owner metadata. */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    font-size: 11px;
+    line-height: 1.3;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .badge-muted {
+    color: var(--color-ink-muted);
+    background: var(--color-surface-soft);
+    border-color: var(--color-line);
+  }
+  .badge-accent {
+    color: var(--color-accent-ink);
+    background: var(--pm-accent-tint);
+    border-color: var(--pm-accent-tint-strong);
   }
 
   /* Small uppercase eyebrow label (accent-ink for AA on light). */

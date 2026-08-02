@@ -18,6 +18,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.study import QuestionType
+from app.schemas.user import AIProviderName
 
 # --------------------------------------------------------------------------- #
 # Shared scope
@@ -51,10 +52,26 @@ class ScopeInfo(BaseModel):
     folder_id: Optional[int] = None
 
 
+class ProviderChoice(BaseModel):
+    """Optional per-request AI provider override, mixed into every create body.
+
+    ``None`` (the default, and what every pre-picker client sends) means "use my
+    default provider". Naming a provider the caller holds no key for is a
+    **422** — generation is queued in the background, so a silent fallback would
+    produce an artifact from a model the user did not choose and never told them.
+
+    Kept as a mixin rather than folded into ``ScopeRequest`` because it is not
+    part of *what* is generated from — ``_validate_scope`` should stay about
+    subject/folder/document only.
+    """
+
+    provider: Optional[AIProviderName] = None
+
+
 # --------------------------------------------------------------------------- #
 # A. Study guides
 # --------------------------------------------------------------------------- #
-class StudyGuideCreate(ScopeRequest):
+class StudyGuideCreate(ScopeRequest, ProviderChoice):
     """Create + generate a study guide. ``title`` optional (auto-derived)."""
 
     title: Optional[str] = Field(default=None, max_length=512)
@@ -92,7 +109,7 @@ class StudyGuideListResponse(BaseModel):
 QuestionMix = Literal["mcq", "short_answer", "mixed"]
 
 
-class QuizCreate(ScopeRequest):
+class QuizCreate(ScopeRequest, ProviderChoice):
     """Create + generate a quiz."""
 
     title: Optional[str] = Field(default=None, max_length=512)
@@ -189,7 +206,7 @@ class QuizAttemptResult(BaseModel):
 # --------------------------------------------------------------------------- #
 # C. Flashcards + SRS
 # --------------------------------------------------------------------------- #
-class DeckCreate(ScopeRequest):
+class DeckCreate(ScopeRequest, ProviderChoice):
     """Create + generate a flashcard deck."""
 
     name: Optional[str] = Field(default=None, max_length=512)
@@ -248,6 +265,25 @@ class ReviewGrade(BaseModel):
     """Submit an SM-2 grade for one card (0=Again, 3=Hard, 4=Good, 5=Easy)."""
 
     grade: Literal[0, 3, 4, 5]
+
+
+# --------------------------------------------------------------------------- #
+# D. Combined overview
+# --------------------------------------------------------------------------- #
+class StudyOverviewResponse(BaseModel):
+    """All three study lists for one subject, fetched in a single request.
+
+    Purely an aggregation of ``StudyGuideListResponse`` / ``QuizListResponse`` /
+    ``DeckListResponse`` — the element schemas are byte-identical, so a client
+    can render the same components from either shape. It exists because the
+    Learn tab otherwise fires three parallel requests that each re-run
+    ``get_current_user`` + ``require_subject_access``, paying the same
+    auth/access round trips three times and then racing on which finishes last.
+    """
+
+    guides: list[StudyGuideSummary] = []
+    quizzes: list[QuizSummary] = []
+    decks: list[DeckSummary] = []
 
 
 class CardCreate(BaseModel):

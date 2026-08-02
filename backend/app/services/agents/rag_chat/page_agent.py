@@ -2,9 +2,15 @@
 Page Chat Agent
 ================
 Handles "Ask about this page" mode:
-- Sends the current page as an image to Gemini
+- Sends the current page as an image to the caller's chosen vision model
 - Includes text chunks from page N-1 and N+1 as surrounding context
 - Answers the user's question about the specific page
+
+Like the RAG agent, this is **provider-agnostic**: the router hands it a ready
+:class:`~app.services.agents.providers.BaseLLMClient` and the page is described
+with neutral :class:`ImagePart` / :class:`TextPart` values. Each provider
+translates those into its own multimodal wire format, so nothing here knows
+whether Gemini or OpenAI is answering.
 
 Exposes a one-shot ``chat_about_page`` and a streaming ``chat_about_page_stream``
 async generator using the same protocol events as the RAG agent.
@@ -20,11 +26,16 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import Conversation
-from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
+from app.models.document import Document, FileType
 from app.models.message import Message
 from app.schemas.chat import ChatResponse, PageChatRequest, SourceReference
-from app.services.agents.llm_client import GeminiClient
+from app.services.agents.providers import (
+    BaseLLMClient,
+    ContentPart,
+    ImagePart,
+    TextPart,
+)
 from app.services.ingestion.pdf_renderer import PdfRenderer
 
 logger = logging.getLogger(__name__)
@@ -49,21 +60,34 @@ Rules:
 
 @dataclass
 class _PreparedPageTurn:
-    """State computed before the LLM call for a page-chat turn."""
+    """State computed before the LLM call for a page-chat turn.
+
+    ``contents`` is the provider-neutral multimodal prompt (rendered page image
+    followed by the question text). Both transports send the exact same list, so
+    a streamed answer can never be built from a different prompt than a one-shot
+    one.
+    """
 
     conversation: Conversation
-    image_part: object
-    text_part: object
+    contents: list[ContentPart]
     source_ref: SourceReference
     first_user_message: str
+    #: Scope of THIS turn (always ``kind='page'``), written onto the conversation
+    #: in the same commit as the answer — see CONTRACTS C4.
+    scope_document_id: int
+    scope_page_number: int
 
 
 class PageChatAgent:
-    """Handles page-specific questions using vision + neighbor context."""
+    """Handles page-specific questions using vision + neighbor context.
 
-    def __init__(self, api_key: Optional[str] = None):
+    Takes an already-resolved provider client; see :class:`RagChatAgent` for why
+    construction happens at the router boundary rather than here.
+    """
+
+    def __init__(self, client: BaseLLMClient):
         self.renderer = PdfRenderer()
-        self.llm = GeminiClient(api_key=api_key)
+        self.llm = client
 
     async def chat_about_page(
         self,
@@ -75,19 +99,15 @@ class PageChatAgent:
         """
         Answer a question about a specific PDF page.
 
-        Sends: page image + chunks from page N-1 and N+1 + question to Gemini.
+        Sends: page image + chunks from page N-1 and N+1 + question to the LLM.
 
         ``document`` may be passed in by the router (which already loaded and
         access-checked it) to avoid a redundant second load.
         """
         prepared = await self._prepare_turn(session, request, user_id, document)
 
-        config = self._page_config()
-        response = await asyncio.to_thread(
-            self.llm.client.models.generate_content,
-            model=self.llm.model,
-            contents=[prepared.image_part, prepared.text_part],
-            config=config,
+        response = await self.llm.generate_content(
+            prepared.contents, max_tokens=8192
         )
         answer = response.text or "I couldn't generate an answer for this page."
 
@@ -113,10 +133,9 @@ class PageChatAgent:
 
         yield {"event": "meta", "conversation_id": prepared.conversation.id}
 
-        config = self._page_config()
         chunks: list[str] = []
         async for delta in self.llm.generate_content_stream(
-            contents=[prepared.image_part, prepared.text_part], config=config
+            prepared.contents, max_tokens=8192
         ):
             if not delta:
                 continue
@@ -133,11 +152,6 @@ class PageChatAgent:
         }
         yield {"event": "done"}
 
-    def _page_config(self):
-        from google.genai import types
-
-        return types.GenerateContentConfig(max_output_tokens=8192)
-
     async def _prepare_turn(
         self,
         session: AsyncSession,
@@ -146,8 +160,6 @@ class PageChatAgent:
         document: Optional[Document],
     ) -> _PreparedPageTurn:
         """Validate, render the page, build the multimodal request + user msg."""
-        from google.genai import types
-
         # 1. Load the document if the router did not hand one in.
         if document is None or document.id != request.document_id:
             doc_result = await session.execute(
@@ -157,29 +169,39 @@ class PageChatAgent:
         if document is None:
             raise HTTPException(status_code=404, detail="Document not found")
 
-        # 2. Validate the requested page against the document's page count.
+        # 2. Page chat is a PDF-only feature: it renders page N to a PNG. A
+        #    markdown/text/image document has no pages, and `_validate_page_number`
+        #    cannot catch it on its own — such rows carry `total_pages = 0`, which
+        #    is FALSY, so page 0 slipped straight through to PdfRenderer. Reject
+        #    it here with a 422 that says why. Checked in the agent rather than
+        #    only the router so the guard holds for every caller, and it still
+        #    surfaces as a normal HTTP error because `_prepare_turn` runs before
+        #    the first streamed event.
+        self._validate_pdf(document)
+
+        # 3. Validate the requested page against the document's page count.
         #    fitz would happily render page -1 (last page) and 500 on an
         #    out-of-range index; reject both with a 422 instead.
         self._validate_page_number(request.page_number, document.total_pages)
 
-        # 3. Render the current page as an image (blocking → thread).
+        # 4. Render the current page as an image (blocking → thread).
         page_image = await asyncio.to_thread(
             self.renderer.render_page_to_bytes,
             document.file_path,
             request.page_number,
         )
 
-        # 4. Get chunks from neighboring pages (N-1 and N+1)
+        # 5. Get chunks from neighboring pages (N-1 and N+1)
         neighbor_context = await self._get_neighbor_context(
             session, document.id, request.page_number
         )
 
-        # 5. Get or create conversation (ownership + subject enforced)
+        # 6. Get or create conversation (ownership + subject enforced)
         conversation = await self._get_or_create_conversation(
             session, document.subject_id, request.conversation_id, user_id
         )
 
-        # 6. Save user message
+        # 7. Save user message
         user_msg = Message(
             conversation_id=conversation.id,
             role="user",
@@ -191,7 +213,7 @@ class PageChatAgent:
         session.add(user_msg)
         await session.flush()
 
-        # 7. Build prompt parts
+        # 8. Build prompt parts
         neighbor_text = ""
         if neighbor_context:
             neighbor_text = "Context from surrounding pages:\n" + neighbor_context
@@ -203,8 +225,12 @@ class PageChatAgent:
             question=request.message,
         )
 
-        image_part = types.Part.from_bytes(data=page_image, mime_type="image/png")
-        text_part = types.Part.from_text(text=prompt_text)
+        # Image first, then the question: both providers read a multimodal turn
+        # in order, and the model should have the page in hand before the ask.
+        contents: list[ContentPart] = [
+            ImagePart(data=page_image, mime_type="image/png"),
+            TextPart(text=prompt_text),
+        ]
 
         source_ref = SourceReference(
             document_id=document.id,
@@ -216,11 +242,30 @@ class PageChatAgent:
 
         return _PreparedPageTurn(
             conversation=conversation,
-            image_part=image_part,
-            text_part=text_part,
+            contents=contents,
             source_ref=source_ref,
             first_user_message=request.message,
+            scope_document_id=document.id,
+            scope_page_number=request.page_number,
         )
+
+    @staticmethod
+    def _validate_pdf(document: Document) -> None:
+        """Reject a non-PDF document with 422 (page chat renders a PDF page).
+
+        The endpoint must not depend on a well-behaved client: without this,
+        a markdown/text/image document reaches ``PdfRenderer`` and fails as a
+        500 instead of a clear 422.
+        """
+        if document.file_type != FileType.PDF:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Page chat is only available for PDF documents; "
+                    f"'{document.filename}' is a {document.file_type} file. "
+                    "Ask about the whole document instead."
+                ),
+            )
 
     @staticmethod
     def _validate_page_number(page_number: int, total_pages: int) -> None:
@@ -241,6 +286,12 @@ class PageChatAgent:
         *,
         content: str,
     ) -> None:
+        """Save the answer, auto-title, and record the page scope (CONTRACTS C4).
+
+        Same rule as the RAG agent: the scope is written in the answer's commit,
+        so reopening this conversation restores "this page" — and a turn that
+        never produced an answer leaves the previous scope alone.
+        """
         assistant_msg = Message(
             conversation_id=prepared.conversation.id,
             role="assistant",
@@ -251,6 +302,12 @@ class PageChatAgent:
 
         if not prepared.conversation.title:
             prepared.conversation.title = prepared.first_user_message[:60]
+
+        prepared.conversation.set_scope(
+            "page",
+            document_id=prepared.scope_document_id,
+            page_number=prepared.scope_page_number,
+        )
 
         await session.commit()
 

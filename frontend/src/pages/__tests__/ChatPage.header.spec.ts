@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, beforeAll, afterEach, vi } from 'vitest'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setActivePinia, createPinia, type Pinia } from 'pinia'
 import { createRouter, createMemoryHistory, type Router } from 'vue-router'
 import type { Subject } from '@/types'
@@ -18,25 +18,24 @@ vi.mock('@/api/services', () => ({
 
 import { subjectsApi, documentsApi, foldersApi, chatApi } from '@/api/services'
 import { useAuthStore } from '@/stores/auth'
+import { useHeaderContext } from '@/composables/useHeaderContext'
 import ChatPage from '../ChatPage.vue'
 
 const noop = { template: '<div />' }
 const router: Router = createRouter({
   history: createMemoryHistory(),
   routes: [
-    { path: '/', component: noop },
-    { path: '/library', component: noop },
-    { path: '/chat', component: noop },
-    { path: '/chat/:owner/:subjectSlug', component: noop },
-    { path: '/study', component: noop },
-    { path: '/space/:owner/:subjectSlug', component: noop },
-    { path: '/:pathMatch(.*)*', component: noop },
+    { path: '/', name: 'home', component: noop },
+    { path: '/library', name: 'library', component: noop },
+    { path: '/chat', name: 'chat', component: noop },
+    { path: '/chat/:owner/:subjectSlug', name: 'chat-subject', component: noop },
+    { path: '/space/:owner/:subjectSlug', name: 'space', component: noop },
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: noop },
   ],
 })
 
-// The chat page's 3-pane body + the header's ThemeToggle/UserMenu aren't under
-// test here — stub them so the test focuses on "the global header (nav) replaced
-// the bespoke bar, with a Space-linking breadcrumb".
+// The chat page's 3-pane body isn't under test here — stub it so the test
+// focuses on "the page adopted the shared shell and publishes a breadcrumb".
 const stubs = {
   ConversationSidebar: true,
   ChatPanel: true,
@@ -44,8 +43,6 @@ const stubs = {
   DocumentViewer: true,
   UploadModal: true,
   NewSubjectModal: true,
-  ThemeToggle: true,
-  UserMenu: true,
 }
 
 function makeSpace(): Subject {
@@ -55,15 +52,26 @@ function makeSpace(): Subject {
     slug: 'physics',
     description: null,
     created_at: '2026-01-01T00:00:00Z',
+    last_activity_at: '2026-01-01T00:00:00Z',
+    joined_at: null,
     document_count: 0,
     is_global: false,
     is_owner: true,
     member_count: 0,
     owner_username: 'ana',
+    members: [],
+    relation: 'owner',
   }
 }
 
 let pinia: Pinia
+const mounted: VueWrapper[] = []
+
+function mountChat() {
+  const wrapper = mount(ChatPage, { global: { plugins: [pinia, router], stubs } })
+  mounted.push(wrapper)
+  return wrapper
+}
 
 beforeAll(() => {
   // jsdom lacks matchMedia; a few shell composables probe it defensively.
@@ -86,6 +94,8 @@ beforeEach(async () => {
   setActivePinia(pinia)
   vi.clearAllMocks()
   localStorage.clear()
+  // The crumb trail is module-singleton state (C2) — reset it between tests.
+  useHeaderContext().setCrumbs([])
   // vitest restoreMocks wipes the vi.mock factory defaults before each test —
   // re-arm every resolved value the chat/materials stores await during mount.
   ;(subjectsApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({ subjects: [makeSpace()] })
@@ -112,21 +122,73 @@ beforeEach(async () => {
   await router.isReady()
 })
 
-describe('ChatPage global header (PRODUCT §4.9 dead-end fix)', () => {
-  it('renders the global nav links and a Space-linking breadcrumb', async () => {
-    const wrapper = mount(ChatPage, { global: { plugins: [pinia, router], stubs } })
+afterEach(() => {
+  while (mounted.length) mounted.pop()?.unmount()
+})
+
+describe('ChatPage adopts the shared shell (refactor-v4 · 07 §1)', () => {
+  it('mounts NO header of its own — DefaultLayout renders the only one', async () => {
+    const wrapper = mountChat()
     await flushPromises()
 
-    // Global nav is present (the bespoke bar had none of these) — the dead-end fix.
-    const text = wrapper.text()
-    expect(text).toContain('Library')
-    expect(text).toContain('Study')
+    // The page used to mount `<AppHeader compact>`, which made /chat render a
+    // second header once the layout started rendering one for every route.
+    expect(wrapper.find('header').exists()).toBe(false)
+    expect(wrapper.findAllComponents({ name: 'AppHeader' })).toHaveLength(0)
+    // …and none of the nav the header owns leaks into the page body.
+    expect(wrapper.text()).not.toContain('Discover')
+  })
 
-    // The breadcrumb Space name links to the canonical Space page (S4's route).
-    const link = wrapper.find('a[href="/space/ana/physics"]')
-    expect(link.exists()).toBe(true)
-    expect(link.text()).toContain('Physics')
+  it('fills the box the layout hands it instead of claiming the viewport', async () => {
+    const wrapper = mountChat()
+    await flushPromises()
 
-    wrapper.unmount()
+    // `h-screen` would overflow by the header's height (--app-header-h).
+    const root = wrapper.get('[data-testid="chat-page"]')
+    expect(root.classes()).not.toContain('h-screen')
+    expect(root.classes()).toContain('h-full')
+  })
+
+  it('publishes the Space breadcrumb through useHeaderContext (C2)', async () => {
+    mountChat()
+    await flushPromises()
+
+    const { crumbs } = useHeaderContext()
+    expect(crumbs.value.map((c) => c.label)).toEqual(['Physics'])
+    expect(crumbs.value[0].to).toEqual({
+      name: 'space',
+      params: { owner: 'ana', subjectSlug: 'physics' },
+    })
+  })
+
+  it('clears the breadcrumb when the deep link matches no Space', async () => {
+    ;(subjectsApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({ subjects: [] })
+    const wrapper = mountChat()
+    await flushPromises()
+
+    expect(useHeaderContext().crumbs.value).toEqual([])
+    // The "Space not found" notice still renders — inside the page body now.
+    expect(wrapper.text()).toContain('That Space could not be found')
+  })
+})
+
+describe('ChatPage reading pane (refactor-v4 · 07 §2)', () => {
+  it('defaults the materials pane to 46% and advertises the real clamp', async () => {
+    const wrapper = mountChat()
+    await flushPromises()
+
+    const divider = wrapper.get('[role="separator"]')
+    expect(divider.attributes('aria-valuenow')).toBe('46')
+    // These used to be hardcoded 40/80 and never matched the actual clamp.
+    expect(divider.attributes('aria-valuemin')).toBe('25')
+    expect(divider.attributes('aria-valuemax')).toBe('78')
+  })
+
+  it('honours a stored width over the new default', async () => {
+    localStorage.setItem('papermind_chat_panel_width', '30')
+    const wrapper = mountChat()
+    await flushPromises()
+
+    expect(wrapper.get('[role="separator"]').attributes('aria-valuenow')).toBe('30')
   })
 })

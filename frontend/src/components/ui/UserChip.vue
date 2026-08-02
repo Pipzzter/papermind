@@ -90,7 +90,7 @@ const showImage = computed(() => !!avatarUrl.value && !imgFailed.value)
     />
     <span
       v-else
-      class="grid shrink-0 place-items-center rounded-full accent-gradient font-semibold text-[#fff8f0] ring-1 ring-line"
+      class="grid shrink-0 place-items-center rounded-full accent-gradient font-semibold text-on-accent ring-1 ring-line"
       :class="sz.avatar"
       role="img"
       :aria-label="`${displayName}'s avatar`"

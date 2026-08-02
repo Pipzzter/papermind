@@ -130,6 +130,23 @@ function titleFor(c: ConversationSummary): string {
   return c.title?.trim() || 'Untitled chat'
 }
 
+/**
+ * The scope chip on a row (v5 · #10). `label` is built server-side and rides
+ * along in this very list payload, so there is no second fetch and no client
+ * label-building here — the composer's chip and this one are the same string.
+ *
+ * Whole-space chats show NOTHING: they are the default, and stamping "Whole
+ * space" on every row is noise that hides the rows that are actually narrowed.
+ * A conversation whose folder/document was deleted arrives already degraded to
+ * kind 'subject' — so it simply loses its chip, exactly like a fresh chat. That
+ * is the "render it as-is" case, handled by not special-casing it.
+ */
+function scopeLabelFor(c: ConversationSummary): string | null {
+  const scope = c.scope
+  if (!scope || scope.kind === 'subject') return null
+  return scope.label
+}
+
 function onOpen(c: ConversationSummary) {
   if (editingId.value !== null) return
   emit('open', { subjectId: c.subject_id, id: c.id })
@@ -363,6 +380,15 @@ async function confirmDelete() {
                   <span class="flex min-w-0 items-center gap-1 text-[0.7rem] text-ink-faint">
                     <AppIcon name="layers" class="h-3 w-3 shrink-0" />
                     <span class="truncate">{{ c.subject_name }}</span>
+                  </span>
+                  <!-- Scope chip: only for narrowed chats (see scopeLabelFor). -->
+                  <span
+                    v-if="scopeLabelFor(c)"
+                    class="flex min-w-0 max-w-full items-center gap-1 self-start rounded-md bg-accent/10 px-1.5 py-0.5 text-[0.65rem] text-accent-ink"
+                    data-testid="conversation-scope-chip"
+                  >
+                    <AppIcon name="scope" class="h-2.5 w-2.5 shrink-0" />
+                    <span class="truncate">{{ scopeLabelFor(c) }}</span>
                   </span>
                 </button>
 

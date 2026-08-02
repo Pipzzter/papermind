@@ -1,9 +1,28 @@
 from datetime import datetime
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, EmailStr, StringConstraints
 
 from app.schemas.user import UserRef
+
+#: How the caller relates to a space (CONTRACTS C3). Derived server-side from
+#: ownership + the caller's ``subject_members`` row so the frontend never has to
+#: re-derive it from the ``is_owner`` / ``is_subscribed`` flag pair.
+SpaceRelation = Literal["owner", "member", "none"]
+
+#: Sort keys for ``GET /subjects/`` (the caller's own spaces) — CONTRACTS C4.
+#: ``recent`` = last activity, ``joined`` = when the caller joined (owned spaces
+#: fall back to the space's creation), ``newest`` = space creation, ``name`` = A-Z.
+SubjectSort = Literal["recent", "joined", "name", "newest"]
+
+#: Sort keys for ``GET /subjects/public`` (discovery) — CONTRACTS C4. ``newest``
+#: is the default because the Library's job is "each new public space on top".
+PublicSubjectSort = Literal["newest", "active", "members", "documents", "name"]
+
+#: Visibility / relation filters for ``GET /subjects/``. Declared as ``Literal``
+#: so an unknown value is a 422 from FastAPI rather than a silent fallback.
+SubjectVisibilityFilter = Literal["all", "public", "private"]
+SubjectRelationFilter = Literal["all", "owner", "member"]
 
 # --------------------------------------------------------------------------- #
 # Validation caps (CONTRACTS C4).
@@ -60,6 +79,15 @@ class SubjectUpdate(BaseModel):
 class SubjectResponse(SubjectBase):
     id: int
     created_at: datetime
+    # Derived "when did anything last happen here": the newest of the space's
+    # own creation, its latest activity event, and its latest document upload
+    # (CONTRACTS C3). Computed per query — there is no stored column to drift.
+    # Required: every response is built by ``build_subject_responses``, which
+    # always resolves it, and a missing value would silently sort a space last.
+    last_activity_at: datetime
+    # When the CALLER joined this space (``subject_members.created_at``). Null
+    # when they own it or are not a member — an owner never "joined".
+    joined_at: Optional[datetime] = None
     document_count: int = 0
     is_global: bool = False
     is_owner: bool = False
@@ -73,12 +101,31 @@ class SubjectResponse(SubjectBase):
     # chips on library / space / profile cards. Kept ALONGSIDE ``owner_username``
     # (which stays for URL building / backward compatibility). Null when unowned.
     owner: Optional[UserRef] = None
+    # Avatar-stack preview: the owner first, then up to 5 members, in the
+    # email-free ``UserRef`` shape (CONTRACTS C3). ``member_count`` remains the
+    # full total so the UI can render "+N" past the preview.
+    members: list[UserRef] = []
+    # The caller's relationship to this space, derived server-side.
+    relation: SpaceRelation = "none"
 
     model_config = {"from_attributes": True}
 
 
 class SubjectListResponse(BaseModel):
     subjects: list[SubjectResponse]
+
+
+class PublicSubjectListResponse(BaseModel):
+    """Paginated discovery response for ``GET /subjects/public`` (CONTRACTS C4).
+
+    ``total`` counts every space matching the filters BEFORE ``limit``/``offset``
+    so the Library can show "N spaces" and decide whether to keep loading;
+    ``has_more`` is the same decision precomputed for the caller.
+    """
+
+    subjects: list[SubjectResponse]
+    total: int
+    has_more: bool
 
 
 class MemberAddRequest(BaseModel):

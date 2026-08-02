@@ -1,14 +1,20 @@
 """
 Vision Chunker
 ===============
-Sends PDF page images to Gemini vision model and extracts structured chunks.
-Each chunk includes content, type, keywords (existing + LLM-generated for BM25).
+Sends page images to a vision-capable LLM and extracts structured chunks. Each
+chunk includes content, type, keywords (existing + LLM-generated for BM25).
 
-The raw Gemini call at ``vision_chunker.py`` historically bypassed the client's
-retry helper and raised on malformed JSON, aborting the whole document. This
-module now wraps the call with ``tenacity`` (retrying transient API errors AND
-JSON parse failures) and hardens JSON parsing (strips ```json code fences and
-tolerates trailing prose), so a single flaky page no longer kills ingestion.
+Provider-neutral: the page is handed over as an :class:`ImagePart` plus a
+:class:`TextPart` and the reply is constrained to the :class:`PageChunks` schema
+by whichever provider is in play (Gemini's ``response_json_schema``, OpenAI's
+strict structured outputs). The chunker never touches a vendor SDK.
+
+JSON parsing stays deliberately lenient. Both providers can still wrap the object
+in ``` fences or surround it with prose — strict mode reduces that, it does not
+eliminate it — and a single malformed page used to abort a whole document. So the
+call is wrapped in ``tenacity`` (retrying transient API errors AND parse
+failures) over a parser that strips code fences and slices to the outermost JSON
+object.
 """
 
 import json
@@ -24,7 +30,14 @@ from tenacity import (
     wait_exponential,
 )
 
-from app.services.agents.llm_client import GeminiClient
+from app.services.agents.providers import (
+    AIProvider,
+    BaseLLMClient,
+    ImagePart,
+    TextPart,
+    build_client,
+    is_transient_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,13 +109,13 @@ def parse_page_chunks(raw_text: str, page_number: int) -> PageChunks:
             continue
 
     raise TransientVisionError(
-        f"Could not parse Gemini JSON for page {page_number}: {last_error}"
+        f"Could not parse model JSON for page {page_number}: {last_error}"
     )
 
 
 class VisionChunker:
     """
-    Uses Gemini vision to extract structured content from PDF page images.
+    Uses a vision model to extract structured content from page images.
     Returns typed chunks with LLM-generated keywords for BM25 search.
     """
 
@@ -133,27 +146,31 @@ Rules:
 - Each chunk should be a self-contained concept (don't split mid-sentence)
 - If the page is mostly empty or just has a title, still extract it as one chunk"""
 
-    #: Substrings that mark a transient/retryable Gemini API failure.
-    _TRANSIENT_MARKERS = ("429", "500", "502", "503", "504", "timeout", "unavailable")
-
     def __init__(
         self,
-        gemini_client: Optional[GeminiClient] = None,
+        client: Optional[BaseLLMClient] = None,
+        *,
+        provider: Optional[AIProvider | str] = None,
         api_key: Optional[str] = None,
         max_attempts: int = 3,
         mime_type: str = "image/png",
     ):
-        self.client = gemini_client or GeminiClient(api_key=api_key)
+        # Ingestion runs in a background worker that only knows the *name* of the
+        # provider it reloaded from the job, so the chunker builds its own client
+        # when one isn't injected. Tests (and the strategies factory) can still
+        # pass a ready client.
+        self.client = client or build_client(provider, api_key)
         self.max_attempts = max_attempts
         # MIME type of the bytes handed to ``extract_chunks``. Defaults to
         # ``image/png`` (the format ``PdfRenderer`` produces for PDF pages);
         # Session 3's image ingestion passes the uploaded image's real type
-        # (image/jpeg, image/webp, …) so Gemini receives a correctly-tagged part.
+        # (image/jpeg, image/webp, …) so the model receives a correctly-tagged
+        # part.
         self.mime_type = mime_type
 
     async def extract_chunks(self, page_image: bytes, page_number: int) -> PageChunks:
         """
-        Send a page image to Gemini and get back structured chunks.
+        Send a page image to the vision model and get back structured chunks.
 
         Retries transient API errors and JSON-parse failures with exponential
         backoff (``max_attempts``). If every attempt fails, raises
@@ -177,7 +194,11 @@ Rules:
         async def _attempt() -> PageChunks:
             raw_text = await self._call_vision(page_image, page_number)
             if not raw_text:
-                logger.warning("Empty response from Gemini for page %d", page_number)
+                logger.warning(
+                    "Empty response from %s for page %d",
+                    self.client.describe(),
+                    page_number,
+                )
                 return PageChunks(page_number=page_number, chunks=[])
             result = parse_page_chunks(raw_text, page_number)
             logger.info(
@@ -195,40 +216,45 @@ Rules:
             ) from exc
 
     async def _call_vision(self, page_image: bytes, page_number: int) -> str:
-        """One raw Gemini vision call. Maps transient API errors to retryable."""
-        import asyncio
+        """One vision call. Maps transient API errors to retryable ones.
 
-        from google.genai import types
+        ``max_retries=1`` disables the provider's own backoff loop on purpose:
+        the ``tenacity`` wrapper in :meth:`extract_chunks` already owns retries
+        for this page, and it must also cover *parse* failures, which the
+        provider cannot see. Letting both retry would multiply attempts (and the
+        wall-clock cost of a bad page) instead of adding resilience.
 
+        The raw text is returned rather than a parsed model even though a schema
+        was supplied, because ``parse_page_chunks`` is more forgiving than either
+        provider's own parsing of its own output.
+        """
         prompt = self.EXTRACTION_PROMPT.format(page_number=page_number)
 
-        # Build multimodal content: image + text prompt
-        image_part = types.Part.from_bytes(data=page_image, mime_type=self.mime_type)
-        text_part = types.Part.from_text(text=prompt)
-
-        config = types.GenerateContentConfig(
-            max_output_tokens=8192,
-            response_mime_type="application/json",
-            response_json_schema=PageChunks.model_json_schema(),
-        )
-
         try:
-            response = await asyncio.to_thread(
-                self.client.client.models.generate_content,
-                model=self.client.model,
-                contents=[image_part, text_part],
-                config=config,
+            response = await self.client.generate_content(
+                [
+                    ImagePart(data=page_image, mime_type=self.mime_type),
+                    TextPart(text=prompt),
+                ],
+                max_tokens=8192,
+                schema=PageChunks,
+                max_retries=1,
             )
         except Exception as exc:  # noqa: BLE001 - classify then re-raise
-            error_str = str(exc).lower()
-            if any(marker in error_str for marker in self._TRANSIENT_MARKERS):
+            if is_transient_error(exc):
                 logger.warning(
-                    "Transient Gemini error on page %d: %s", page_number, str(exc)[:200]
+                    "Transient %s error on page %d: %s",
+                    self.client.describe(),
+                    page_number,
+                    str(exc)[:200],
                 )
                 raise TransientVisionError(str(exc)) from exc
             # Non-transient (e.g. auth/quota-exhausted): don't waste retries.
             logger.error(
-                "Non-retryable Gemini error on page %d: %s", page_number, str(exc)[:300]
+                "Non-retryable %s error on page %d: %s",
+                self.client.describe(),
+                page_number,
+                str(exc)[:300],
             )
             raise
 

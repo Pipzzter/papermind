@@ -75,8 +75,8 @@ const created = computed(() => formatDate(props.subject.created_at))
         </p>
         <p class="mt-1 text-sm leading-relaxed text-ink-muted">
           <template v-if="subject.is_global">
-            Anyone can discover this space in the community library, preview shared materials, and
-            chat with them. Members can also add materials.
+            Anyone can find this space in Discover, preview shared materials, and chat with them.
+            Members can also add materials.
           </template>
           <template v-else>
             Only the owner and invited members can see this space and its materials. Share an invite

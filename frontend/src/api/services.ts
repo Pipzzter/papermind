@@ -11,6 +11,10 @@ import type {
   Subject,
   CreateSubjectRequest,
   UpdateSubjectRequest,
+  // --- v4: space list / discovery (ORCHESTRATOR C4) ---
+  MySpacesQuery,
+  DiscoverQuery,
+  PublicSubjectListResponse,
   DocumentInfo,
   DocumentListResponse,
   DocumentUploadResponse,
@@ -19,9 +23,12 @@ import type {
   FolderListResponse,
   ChatRequest,
   PageChatRequest,
+  // --- v5: chat scope (ORCHESTRATOR C4/C5) ---
+  ChatScope,
   ConversationDetail,
   ConversationInfo,
   ConversationSummary,
+  StudyOverviewResponse,
   StudyGuideListResponse,
   StudyGuideDetail,
   CreateGuideRequest,
@@ -46,7 +53,8 @@ import type {
   // --- v3 (S2): profiles / attribution ---
   PublicProfile,
   ActivityEventInfo,
-  MemberSummary,
+  // --- v4: multi-provider AI ---
+  AiProvider,
 } from '@/types'
 
 export const authApi = {
@@ -102,6 +110,41 @@ export const authApi = {
   },
 }
 
+// --- v4: multi-provider AI keys --------------------------------------------
+// Hoisted so the deprecated Gemini-only wrappers below can delegate to the
+// generic implementations without `usersApi` referencing itself in its own
+// initializer.
+/**
+ * Store (or replace) the caller's API key for one provider. The server
+ * validates the key against the live provider before saving, so a bad key
+ * rejects with a 422 ApiError carrying a human-readable message — surface it
+ * verbatim as the field/banner error.
+ */
+async function setAiKey(
+  provider: AiProvider,
+  apiKey: string,
+): Promise<{ has_key: boolean }> {
+  return api.put<{ has_key: boolean }>(`/users/me/ai-keys/${provider}`, {
+    api_key: apiKey,
+  })
+}
+
+/**
+ * Reveal the caller's OWN key for a provider in plaintext (owner-only; the key
+ * is stored with a reversible cipher — DECISIONS D5). The settings-page eye
+ * toggle fetches lazily on each reveal and drops the plaintext on hide, so it
+ * never lives in page state longer than needed. `api_key` is null when no key
+ * is set (or a rotated server key made it undecryptable).
+ */
+async function getAiKey(provider: AiProvider): Promise<{ api_key: string | null }> {
+  return api.get<{ api_key: string | null }>(`/users/me/ai-keys/${provider}`)
+}
+
+/** Delete the caller's stored key for a provider (204). */
+async function removeAiKey(provider: AiProvider): Promise<void> {
+  return api.delete<void>(`/users/me/ai-keys/${provider}`)
+}
+
 export const usersApi = {
   async me(): Promise<User> {
     return api.get<User>('/users/me')
@@ -126,21 +169,34 @@ export const usersApi = {
       `/users/username-available?u=${encodeURIComponent(u)}`,
     )
   },
-  async setGeminiKey(apiKey: string): Promise<{ has_gemini_key: boolean }> {
-    return api.put<{ has_gemini_key: boolean }>('/users/me/gemini-key', { api_key: apiKey })
-  },
-  async removeGeminiKey(): Promise<void> {
-    return api.delete<void>('/users/me/gemini-key')
-  },
-  // --- Session 1: Gemini-key reveal (CONTRACTS C3, DECISIONS D5) ----------
+  // --- v4: multi-provider AI keys (see the hoisted helpers above) ----------
+  setAiKey,
+  getAiKey,
+  removeAiKey,
   /**
-   * Reveal the caller's own Gemini API key in plaintext (owner-only). Used by
-   * the settings-page show/hide eye toggle, which fetches lazily on each reveal
-   * and does not hold the plaintext longer than needed. `api_key` is null when
-   * no key is set (or a rotated server key made it undecryptable).
+   * Choose which provider runs AI steps by default when a request sends no
+   * per-request override. Returns the updated profile (callers still refresh
+   * via the auth store so every derived flag stays in sync).
    */
+  async setAiProvider(provider: AiProvider): Promise<User> {
+    return api.put<User>('/users/me/ai-provider', { provider })
+  },
+
+  // --- Legacy Gemini-only aliases (kept so nothing breaks mid-refactor) ----
+  // The dedicated /users/me/gemini-key routes still exist server-side, but new
+  // code should call the generic ai-keys endpoints above.
+  /** @deprecated Use `setAiKey('gemini', …)`. */
+  async setGeminiKey(apiKey: string): Promise<{ has_gemini_key: boolean }> {
+    const res = await setAiKey('gemini', apiKey)
+    return { has_gemini_key: res.has_key }
+  },
+  /** @deprecated Use `removeAiKey('gemini')`. */
+  async removeGeminiKey(): Promise<void> {
+    return removeAiKey('gemini')
+  },
+  /** @deprecated Use `getAiKey('gemini')`. */
   async getGeminiKey(): Promise<{ api_key: string | null }> {
-    return api.get<{ api_key: string | null }>('/users/me/gemini-key')
+    return getAiKey('gemini')
   },
   // --- v3 (S2): profiles / attribution (CONTRACTS C3) ---------------------
   /**
@@ -166,16 +222,43 @@ export const usersApi = {
   },
 }
 
+/**
+ * Serialize a params object into a `?a=1&b=2` suffix, skipping `undefined`,
+ * `null` and empty strings so a bare `list()` sends NO query string at all and
+ * behaves exactly like the pre-v4 call. Values are URL-encoded; booleans and
+ * numbers stringify normally.
+ */
+function queryString(params: Record<string, string | number | boolean | undefined | null>): string {
+  const sp = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue
+    const s = String(value)
+    if (s === '') continue
+    sp.set(key, s)
+  }
+  const qs = sp.toString()
+  return qs ? `?${qs}` : ''
+}
+
 export const subjectsApi = {
-  async list(): Promise<SubjectListResponse> {
-    return api.get<SubjectListResponse>('/subjects/')
+  /**
+   * Spaces the caller owns OR is a member of (ORCHESTRATOR C4). Optional
+   * search/sort/visibility/relation params drive the Home page's filter bar;
+   * omitted params fall back to the server defaults (`sort=recent`, all facets
+   * `all`), so `list()` is identical to the legacy call.
+   */
+  async list(params: MySpacesQuery = {}): Promise<SubjectListResponse> {
+    return api.get<SubjectListResponse>(`/subjects/${queryString({ ...params })}`)
   },
   /**
-   * All global/public subjects. Entries include is_owner / is_subscribed /
-   * member_count / document_count so the Library page can show the right action.
+   * The public discovery catalogue (ORCHESTRATOR C4). Paginated: the response
+   * carries the pre-limit `total` plus `has_more`. Server defaults are
+   * `sort=newest`, `limit=30`, `offset=0`, `exclude_mine=true` — i.e. spaces the
+   * caller already owns or joined are excluded unless you pass
+   * `exclude_mine: false`.
    */
-  async listPublic(): Promise<SubjectListResponse> {
-    return api.get<SubjectListResponse>('/subjects/public')
+  async listPublic(params: DiscoverQuery = {}): Promise<PublicSubjectListResponse> {
+    return api.get<PublicSubjectListResponse>(`/subjects/public${queryString({ ...params })}`)
   },
   /**
    * Update an owned subject (owner only). Supports the visibility toggle via
@@ -243,13 +326,12 @@ export const subjectsApi = {
       `/subjects/${subjectId}/activity?limit=${limit}`,
     )
   },
-  /**
-   * Member avatar-stack data for a space (owner first + up to 11 members).
-   * Readable by any user with subject access (incl. a public-space browser).
-   */
-  async membersSummary(subjectId: number): Promise<MemberSummary> {
-    return api.get<MemberSummary>(`/subjects/${subjectId}/members/summary`)
-  },
+  // NOTE (refactor v4, plan 08 §2): the `membersSummary` wrapper for
+  // `GET /subjects/{id}/members/summary` was removed here. Every avatar stack
+  // the UI renders is now fed by the embedded `Subject.members` (owner + up to
+  // 5), which ships with the list responses at no extra round-trip. The backend
+  // route is still live and covered by tests — re-add a typed wrapper when a
+  // "see all members" affordance needs its fuller payload (11 members + total).
 }
 
 // --- v3 (S1): invites ------------------------------------------------------
@@ -290,6 +372,33 @@ export const invitesApi = {
   },
 }
 
+/**
+ * Partially update a document (v5, ORCHESTRATOR C2). Both fields are optional
+ * and the payload carries ONLY the keys actually present in `patch` — the server
+ * distinguishes an absent `folder_id` ("leave it where it is") from an explicit
+ * `null` ("move to the space root") via `model_fields_set`, so spreading a
+ * fully-populated object and hoping `JSON.stringify` drops the `undefined`s
+ * would silently break the "leave it" case.
+ *
+ * `folder_id` needs plain document access; `is_global` needs the DOCUMENT owner
+ * or the SPACE owner (else 403) and rejects with a 400 in a private space
+ * ("Visibility only applies in public spaces."). The two values read as
+ * **Members only** (false) / **Visible to visitors** (true) — never "Private".
+ *
+ * Hoisted out of `documentsApi` so the thin `move` wrapper can delegate to it
+ * without the object referencing itself in its own initializer (same reason as
+ * the AI-key helpers above).
+ */
+async function updateDocument(
+  documentId: number,
+  patch: { folder_id?: number | null; is_global?: boolean },
+): Promise<DocumentInfo> {
+  const body: { folder_id?: number | null; is_global?: boolean } = {}
+  if ('folder_id' in patch) body.folder_id = patch.folder_id
+  if ('is_global' in patch) body.is_global = patch.is_global
+  return api.patch<DocumentInfo>(`/documents/${documentId}`, body)
+}
+
 export const documentsApi = {
   async listBySubject(subjectId: number): Promise<DocumentListResponse> {
     return api.get<DocumentListResponse>(`/subjects/${subjectId}/documents`)
@@ -300,25 +409,34 @@ export const documentsApi = {
    * (.png/.jpg/.jpeg/.webp) — the server maps the extension to a `file_type`.
    * `isGlobal` is only honored inside a PUBLIC space (forced false otherwise).
    * Ingestion is async: this resolves with a `pending` document (202).
+   *
+   * `provider` overrides which AI provider runs ingestion for this upload. The
+   * request is multipart, so it travels as a form FIELD rather than JSON; omit
+   * it (null) to use the account default.
    */
   async upload(
     subjectId: number,
     file: File,
     isGlobal = false,
     folderId: number | null = null,
+    provider: AiProvider | null = null,
   ): Promise<DocumentUploadResponse> {
     const formData = new FormData()
     formData.append('file', file)
     formData.append('is_global', String(isGlobal))
     if (folderId !== null) formData.append('folder_id', String(folderId))
+    if (provider !== null) formData.append('provider', provider)
     return api.postForm<DocumentUploadResponse>(`/subjects/${subjectId}/documents`, formData)
   },
+  /** Partial update: folder move and/or visibility (see `updateDocument` above). */
+  update: updateDocument,
   /**
    * Move a document into another folder (or to the subject root when
-   * folderId is null). Returns the updated document.
+   * folderId is null). Returns the updated document. Thin wrapper over
+   * `update` — kept so existing call sites need no change.
    */
   async move(documentId: number, folderId: number | null): Promise<DocumentInfo> {
-    return api.patch<DocumentInfo>(`/documents/${documentId}`, { folder_id: folderId })
+    return updateDocument(documentId, { folder_id: folderId })
   },
   async delete(documentId: number): Promise<void> {
     return api.delete<void>(`/documents/${documentId}`)
@@ -348,9 +466,19 @@ export const documentsApi = {
    * Fetch a single rendered page image as an authenticated object URL. The
    * caller must revoke the returned URL when done. PDF documents only (the
    * server returns 400 for other formats).
+   *
+   * `options.dpi` picks the render resolution (server window 96..400, default
+   * 200 — anything outside is a 422). The viewer asks for a higher DPI once the
+   * reader zooms past ~150% so the page stays crisp instead of turning to mush.
+   * Omitting it keeps the request byte-identical to what it has always been.
    */
-  async getPageImageObjectUrl(documentId: number, pageNumber: number): Promise<string> {
-    return api.getObjectUrl(`/documents/${documentId}/pages/${pageNumber}/image`)
+  async getPageImageObjectUrl(
+    documentId: number,
+    pageNumber: number,
+    options?: { dpi?: number },
+  ): Promise<string> {
+    const query = options?.dpi !== undefined ? `?dpi=${encodeURIComponent(options.dpi)}` : ''
+    return api.getObjectUrl(`/documents/${documentId}/pages/${pageNumber}/image${query}`)
   },
   /**
    * Fetch a document's raw file decoded as TEXT (with auth). Used by the viewer
@@ -400,9 +528,58 @@ export const chatApi = {
    * `done` {}; a mid-stream failure arrives as `error` {detail}. Pre-stream
    * failures (403/404/422) reject as an ApiError before any event is yielded.
    * Pass an AbortSignal to cancel generation.
+   *
+   * v5 (ORCHESTRATOR C4/C5) — an optional third argument narrows the turn. The
+   * four UI scopes ride on two endpoints, and this is the ONLY place that
+   * mapping lives:
+   *
+   * | scope.kind | endpoint      | body                                            |
+   * |------------|---------------|-------------------------------------------------|
+   * | `subject`  | POST /chat/   | message, subject_id, conversation_id?, provider? |
+   * | `folder`   | POST /chat/   | + folder_id                                      |
+   * | `document` | POST /chat/   | + document_id                                    |
+   * | `page`     | POST /chat/page | message, document_id, page_number, …           |
+   *
+   * Omitting `scope` sends `request` through untouched, exactly as before v5.
    */
-  streamMessage(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<SseEvent> {
-    return streamSSE('/chat/', request, signal)
+  streamMessage(
+    request: ChatRequest,
+    signal?: AbortSignal,
+    scope?: ChatScope,
+  ): AsyncGenerator<SseEvent> {
+    // No scope -> byte-identical to the pre-v5 call. Callers that still pass
+    // folder_id inside `request` keep working untouched.
+    if (scope === undefined) return streamSSE('/chat/', request, signal)
+
+    // 'page' is a DIFFERENT endpoint and a different agent (vision, not RAG), so
+    // it cannot carry subject_id/folder_id — delegate to the page path.
+    if (scope.kind === 'page') {
+      if (scope.document_id === null || scope.page_number === null) {
+        throw new Error("chatApi.streamMessage: 'page' scope needs document_id and page_number")
+      }
+      return chatApi.streamPageQuestion(
+        {
+          message: request.message,
+          document_id: scope.document_id,
+          page_number: scope.page_number,
+          conversation_id: request.conversation_id ?? null,
+          provider: request.provider ?? null,
+        },
+        signal,
+      )
+    }
+
+    // Built key-by-key rather than spread: the backend 422s when BOTH folder_id
+    // and document_id are present, so exactly one of them may ever be attached.
+    const body: ChatRequest = {
+      message: request.message,
+      subject_id: request.subject_id,
+      conversation_id: request.conversation_id ?? null,
+      provider: request.provider ?? null,
+    }
+    if (scope.kind === 'folder') body.folder_id = scope.folder_id
+    else if (scope.kind === 'document') body.document_id = scope.document_id
+    return streamSSE('/chat/', body, signal)
   },
   /** Stream an "ask about this page" answer (same event protocol). */
   streamPageQuestion(
@@ -440,10 +617,23 @@ export const chatApi = {
  * Study tools API (guides, quizzes, flashcards). All artifacts are private to
  * the caller; generation runs in the background so create returns a `pending`
  * artifact — poll the corresponding `get` until `status === 'completed'`.
- * A missing/other-user artifact yields 404; a caller without a Gemini key gets
- * 403 on the create endpoints (surface the friendly banner, same as chat).
+ * A missing/other-user artifact yields 404; a caller without an AI API key gets
+ * 403 on the create endpoints (surface the friendly banner, same as chat). Each
+ * create body accepts an optional `provider` override (see ProviderOverride).
  */
 export const studyApi = {
+  /**
+   * All three Learn lists in one request — one auth + access check instead of
+   * three, which is what makes the Learn tab paint promptly (v5 report #1).
+   *
+   * Callers MUST degrade gracefully: a deployment that predates this endpoint
+   * answers 404/405, and `stores/study.ts` then falls back to the three list
+   * calls below.
+   */
+  async overview(subjectId: number): Promise<StudyOverviewResponse> {
+    return api.get<StudyOverviewResponse>(`/study/overview?subject_id=${subjectId}`)
+  },
+
   // --- Guides ---
   async listGuides(subjectId: number): Promise<StudyGuideListResponse> {
     return api.get<StudyGuideListResponse>(`/study/guides?subject_id=${subjectId}`)

@@ -14,8 +14,10 @@ pages and documents** rather than just taking the first N — critical so a quiz
 deck built from a 200-page book doesn't only cover chapter 1.
 
 Only chunks from ``completed`` documents are ever returned (a half-ingested
-document has no usable chunks). Access control is the *caller's* job — these
-helpers assume the subject/document/folder was already authorized.
+document has no usable chunks). Coarse access control — "may this user open
+this space at all" — is the *caller's* job; these helpers assume the
+subject/document/folder was already authorized. **Per-document** visibility is
+not, and is enforced here: see ``resolve_scope_document_ids``.
 """
 
 from __future__ import annotations
@@ -27,7 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document, IngestionStatus
 from app.models.document_chunk import DocumentChunk
-from app.services.access import collect_folder_subtree_document_ids
+from app.models.subject import Subject
+from app.services.access import (
+    collect_folder_subtree_document_ids,
+    visible_document_ids,
+)
 
 
 @dataclass(frozen=True)
@@ -47,16 +53,32 @@ async def resolve_scope_document_ids(
     session: AsyncSession,
     *,
     subject_id: int,
+    user_id: int | None,
     document_id: int | None = None,
     folder_id: int | None = None,
 ) -> list[int]:
-    """Return the ids of **completed** documents in the requested scope.
+    """Return the ids of **completed**, **visible** documents in the requested scope.
 
     Exactly the document (if ``document_id``), the folder subtree (if
     ``folder_id``), or the whole subject (neither) — always filtered to
     ``status == 'completed'``. An empty list means "nothing generatable in
     scope" and the caller should surface a friendly error rather than calling
     the LLM with no context.
+
+    ``user_id`` is the person the artifact is being generated **for** (study
+    artifacts are private to their creator, so that is the only viewer that
+    matters). The resolved ids are intersected with
+    :func:`~app.services.access.visible_document_ids`, which returns ``None``
+    for "unrestricted" — so an owner or member is unaffected and pays no extra
+    filtering, while a non-member browsing a *public* space can no longer
+    launder another user's "Members only" material through a generated guide,
+    quiz or deck. Space access itself is still the caller's check; this only
+    narrows *which documents inside it* feed the LLM.
+
+    It is keyword-**required** rather than defaulted: an accidentally omitted
+    viewer would silently reopen that hole, so every call site has to say who it
+    is generating for. Pass ``None`` only for a genuinely trusted/system context
+    that intends no filtering at all (nothing does today).
     """
     stmt = select(Document.id).where(
         Document.subject_id == subject_id,
@@ -72,6 +94,25 @@ async def resolve_scope_document_ids(
         if not subtree_ids:
             return []
         stmt = stmt.where(Document.id.in_(subtree_ids))
+
+    if user_id is not None:
+        subject = (
+            await session.execute(
+                select(Subject).where(Subject.id == subject_id)
+            )
+        ).scalar_one_or_none()
+        if subject is None:
+            # The space vanished mid-generation; nothing is in scope. Returning
+            # [] (not raising) keeps this usable from the background worker,
+            # which turns an empty scope into a friendly "failed" artifact.
+            return []
+        allowed = await visible_document_ids(session, subject, user_id)
+        if allowed is not None:
+            # ``None`` is the unrestricted sentinel (owner/member); a list — even
+            # an empty one — is a real restriction and must be applied.
+            if not allowed:
+                return []
+            stmt = stmt.where(Document.id.in_(allowed))
 
     rows = (await session.execute(stmt)).all()
     return [row[0] for row in rows]

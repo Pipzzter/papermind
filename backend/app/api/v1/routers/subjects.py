@@ -2,6 +2,8 @@
 
 import logging
 import shutil
+from datetime import datetime
+from itertools import groupby
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -19,10 +21,16 @@ from app.models.user import User
 from app.schemas.activity import ActivityEventResponse, MemberSummary
 from app.schemas.subject import (
     MemberAddRequest,
+    PublicSubjectListResponse,
+    PublicSubjectSort,
+    SpaceRelation,
     SubjectCreate,
     SubjectListResponse,
+    SubjectRelationFilter,
     SubjectResponse,
+    SubjectSort,
     SubjectUpdate,
+    SubjectVisibilityFilter,
 )
 from app.schemas.user import UserRef, UserSummary
 from app.services.access import (
@@ -42,6 +50,49 @@ router = APIRouter()
 # Root of on-disk uploads (…/app/static/uploads); a subject's files live under
 # ``UPLOAD_DIR / str(subject_id)``. Kept in sync with routers/documents.py.
 UPLOAD_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads"
+
+# How many NON-OWNER members ride along in ``SubjectResponse.members`` (the
+# avatar stack). The owner is always prepended on top of this, so a fully
+# populated preview is 1 + 5 entries; ``member_count`` still reports the total
+# so the UI renders "+N" for the remainder (CONTRACTS C3).
+MEMBER_PREVIEW_LIMIT = 5
+
+
+def _ilike_pattern(term: str) -> str:
+    """A safe ``%term%`` pattern for ILIKE with ``escape='\\\\'``.
+
+    LIKE wildcards inside user input are literal characters, not operators: a
+    search for ``100%`` must not match every space. Escape the backslash first
+    (so the escape character itself cannot be smuggled in) and then ``%``/``_``.
+    """
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _search_filter(q: str | None):
+    """Case-insensitive ``q`` match over name + description, or None if no ``q``.
+
+    A blank/whitespace-only ``q`` is treated as "no search" rather than as a
+    pattern that matches everything-with-a-description.
+    """
+    if q is None or not q.strip():
+        return None
+    pattern = _ilike_pattern(q.strip())
+    return Subject.name.ilike(pattern, escape="\\") | Subject.description.ilike(
+        pattern, escape="\\"
+    )
+
+
+def _is_member_clause(user_id: int):
+    """Correlated EXISTS: does ``user_id`` hold a membership row for this subject?"""
+    return (
+        select(SubjectMember.subject_id)
+        .where(
+            SubjectMember.subject_id == Subject.id,
+            SubjectMember.user_id == user_id,
+        )
+        .exists()
+    )
 
 
 async def _member_count(session: AsyncSession, subject_id: int) -> int:
@@ -85,6 +136,9 @@ def _compose_subject_response(
     caller: User,
     is_subscribed: bool,
     owner_ref: UserRef | None,
+    last_activity_at: datetime,
+    joined_at: datetime | None,
+    members: list[UserRef],
 ) -> SubjectResponse:
     """Assemble a per-caller SubjectResponse from already-computed counts/owner.
 
@@ -93,12 +147,19 @@ def _compose_subject_response(
     resolver all stay consistent (CONTRACTS C3/C4).
     """
     is_owner = subject.owner_id == caller.id
+    # An owner is not a member, so they have no join date and their relation is
+    # 'owner' even if a stray membership row existed.
+    relation: SpaceRelation = (
+        "owner" if is_owner else ("member" if is_subscribed else "none")
+    )
     return SubjectResponse(
         id=subject.id,
         name=subject.name,
         slug=subject.slug,
         description=subject.description,
         created_at=subject.created_at,
+        last_activity_at=last_activity_at,
+        joined_at=None if is_owner else joined_at,
         document_count=document_count,
         is_global=subject.is_global,
         is_owner=is_owner,
@@ -107,6 +168,8 @@ def _compose_subject_response(
         is_subscribed=is_subscribed and not is_owner,
         owner_username=owner_ref.username if owner_ref else None,
         owner=owner_ref,
+        members=members,
+        relation=relation,
     )
 
 
@@ -116,24 +179,51 @@ async def build_subject_responses(
     where,
     caller: User,
     order_by=None,
+    sort: str | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
 ) -> list[SubjectResponse]:
     """Build SubjectResponse rows for every subject matching ``where`` in ONE query.
 
-    Document / member counts, the caller's membership, and the owner ``UserRef``
-    are all resolved via grouped subqueries + an owner join — no per-row lookups
-    and no N+1 (CONTRACTS C4). This is the single grouped-query builder reused by
-    ``list_subjects``, ``list_public_subjects``, the public-profile ``spaces``,
-    and (via :func:`build_subject_response`) the single-subject endpoints.
+    Document / member counts, the caller's membership + join date, the derived
+    ``last_activity_at`` and the owner ``UserRef`` all come back from a single
+    statement built out of grouped subqueries and an owner join; the member
+    avatar preview is one further batched query for the whole page. The cost is
+    therefore O(1) queries for any number of subjects — never N+1 (CONTRACTS C4).
+
+    This is the single grouped-query builder reused by ``list_subjects``,
+    ``list_public_subjects``, the public-profile ``spaces``, and (via
+    :func:`build_subject_response`) the single-subject endpoints.
+
+    Ordering: pass ``sort`` (a named key from CONTRACTS C4 — see
+    :func:`_order_by_for_sort`) to sort on a *derived* value such as
+    ``last_activity_at``; ``order_by`` takes a raw column expression for callers
+    that just want alphabetical. ``sort`` wins if both are given. Sorting happens
+    in SQL, not over the built responses, so ``limit``/``offset`` paginate the
+    real ordering rather than a page of it.
     """
     doc_counts = _document_count_subquery()
     member_counts = _member_count_subquery()
-    # LEFT JOIN this caller's membership so ``is_subscribed`` comes back in the
-    # same query rather than a separate per-request lookup.
+    last_event = _last_event_subquery()
+    last_upload = _last_upload_subquery()
+    # LEFT JOIN this caller's membership so ``is_subscribed`` and ``joined_at``
+    # come back in the same query rather than a separate per-request lookup.
     my_membership = (
-        select(SubjectMember.subject_id)
+        select(
+            SubjectMember.subject_id.label("subject_id"),
+            SubjectMember.created_at.label("joined_at"),
+        )
         .where(SubjectMember.user_id == caller.id)
         .subquery()
     )
+
+    # GREATEST ignores NULLs in Postgres, and ``subjects.created_at`` is NOT
+    # NULL, so an untouched space falls back to its own creation date.
+    last_activity_at = func.greatest(
+        Subject.created_at,
+        last_event.c.last_event_at,
+        last_upload.c.last_upload_at,
+    ).label("last_activity_at")
 
     stmt = (
         select(
@@ -141,6 +231,8 @@ async def build_subject_responses(
             func.coalesce(doc_counts.c.document_count, 0),
             func.coalesce(member_counts.c.member_count, 0),
             my_membership.c.subject_id.isnot(None),
+            my_membership.c.joined_at,
+            last_activity_at,
             User.id,
             User.username,
             User.full_name,
@@ -148,6 +240,8 @@ async def build_subject_responses(
         )
         .outerjoin(doc_counts, doc_counts.c.subject_id == Subject.id)
         .outerjoin(member_counts, member_counts.c.subject_id == Subject.id)
+        .outerjoin(last_event, last_event.c.subject_id == Subject.id)
+        .outerjoin(last_upload, last_upload.c.subject_id == Subject.id)
         .outerjoin(my_membership, my_membership.c.subject_id == Subject.id)
         # Join the owner so each row carries its handle + UserRef columns
         # (owner-scoped URLs + owner chip) without a per-row lookup. Outer join:
@@ -155,10 +249,39 @@ async def build_subject_responses(
         .outerjoin(User, User.id == Subject.owner_id)
         .where(where)
     )
-    if order_by is not None:
-        stmt = stmt.order_by(order_by)
 
-    result = await session.execute(stmt)
+    if sort is not None:
+        stmt = stmt.order_by(
+            _order_by_for_sort(
+                sort,
+                last_activity_at=last_activity_at,
+                joined_at=my_membership.c.joined_at,
+                member_count=func.coalesce(member_counts.c.member_count, 0),
+                document_count=func.coalesce(doc_counts.c.document_count, 0),
+            ),
+            # Stable tiebreaker: without it two spaces sharing a sort value can
+            # swap places between pages and a row is shown twice or never.
+            Subject.id.asc(),
+        )
+    elif order_by is not None:
+        stmt = stmt.order_by(order_by, Subject.id.asc())
+
+    if offset is not None:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+
+    rows = (await session.execute(stmt)).all()
+
+    owner_refs = {
+        row[0].id: _owner_ref(row[6], row[7], row[8], row[9]) for row in rows
+    }
+    member_previews = await _member_previews(
+        session,
+        subject_ids=[row[0].id for row in rows],
+        owner_refs=owner_refs,
+    )
+
     return [
         _compose_subject_response(
             subject,
@@ -166,19 +289,102 @@ async def build_subject_responses(
             member_count=member_count,
             caller=caller,
             is_subscribed=is_member,
-            owner_ref=_owner_ref(owner_id, owner_username, owner_full_name, owner_avatar),
+            owner_ref=owner_refs[subject.id],
+            last_activity_at=last_activity,
+            joined_at=joined_at,
+            members=member_previews[subject.id],
         )
         for (
             subject,
             doc_count,
             member_count,
             is_member,
-            owner_id,
-            owner_username,
-            owner_full_name,
-            owner_avatar,
-        ) in result.all()
+            joined_at,
+            last_activity,
+            _owner_id,
+            _owner_username,
+            _owner_full_name,
+            _owner_avatar,
+        ) in rows
     ]
+
+
+def _order_by_for_sort(
+    sort: str,
+    *,
+    last_activity_at,
+    joined_at,
+    member_count,
+    document_count,
+):
+    """Map a CONTRACTS C4 sort key to its SQL ORDER BY expression.
+
+    One map for both endpoints: ``/subjects/`` and ``/subjects/public`` share
+    ``newest``/``name`` and differ only in which extra keys they expose, and the
+    ``Literal`` query types already reject a key an endpoint does not offer.
+    Unknown keys cannot reach here, so this falls back to ``name`` rather than
+    raising — a 422 is FastAPI's job, at the boundary.
+    """
+    orders = {
+        # ``recent`` (my spaces) and ``active`` (discovery) are the same idea
+        # under two names the two surfaces each want to show.
+        "recent": last_activity_at.desc(),
+        "active": last_activity_at.desc(),
+        # Owned spaces have no join date; fall back to when the space itself
+        # was created so they interleave sensibly instead of sinking to the end.
+        "joined": func.coalesce(joined_at, Subject.created_at).desc(),
+        "newest": Subject.created_at.desc(),
+        "members": member_count.desc(),
+        "documents": document_count.desc(),
+        "name": Subject.name.asc(),
+    }
+    return orders.get(sort, Subject.name.asc())
+
+
+async def _member_previews(
+    session: AsyncSession,
+    *,
+    subject_ids: list[int],
+    owner_refs: dict[int, UserRef | None],
+) -> dict[int, list[UserRef]]:
+    """Avatar-stack previews for a whole page of subjects in ONE query.
+
+    Fetches every membership row for the page ordered by
+    ``(subject_id, user_id)`` and trims to :data:`MEMBER_PREVIEW_LIMIT` per
+    subject in Python — clearer than a window function, and the page is already
+    bounded by the endpoint's ``limit``. The owner is prepended (and filtered out
+    of the member rows, so a stray owner membership cannot appear twice).
+
+    Returns ``UserRef`` only — the member preview is a shared/public surface and
+    must never carry an email (DECISIONS D5).
+    """
+    previews: dict[int, list[UserRef]] = {
+        subject_id: (
+            [owner_refs[subject_id]] if owner_refs.get(subject_id) else []
+        )
+        for subject_id in subject_ids
+    }
+    if not subject_ids:
+        return previews
+
+    rows = (
+        await session.execute(
+            select(SubjectMember.subject_id, User)
+            .join(User, User.id == SubjectMember.user_id)
+            .where(SubjectMember.subject_id.in_(subject_ids))
+            .order_by(SubjectMember.subject_id, SubjectMember.user_id)
+        )
+    ).all()
+
+    for subject_id, group in groupby(rows, key=lambda row: row[0]):
+        owner_ref = owner_refs.get(subject_id)
+        owner_id = owner_ref.id if owner_ref else None
+        members = [user for _, user in group if user.id != owner_id]
+        previews[subject_id].extend(
+            UserRef.model_validate(user)
+            for user in members[:MEMBER_PREVIEW_LIMIT]
+        )
+    return previews
 
 
 async def build_subject_response(
@@ -219,57 +425,140 @@ def _member_count_subquery():
     )
 
 
+def _last_event_subquery():
+    """Grouped subquery: subject_id -> newest activity-event timestamp."""
+    return (
+        select(
+            ActivityEvent.subject_id.label("subject_id"),
+            func.max(ActivityEvent.created_at).label("last_event_at"),
+        )
+        .group_by(ActivityEvent.subject_id)
+        .subquery()
+    )
+
+
+def _last_upload_subquery():
+    """Grouped subquery: subject_id -> newest document upload timestamp.
+
+    Uploads are counted separately from activity events even though an upload
+    also writes an event: ``record_activity`` is best-effort and may swallow a
+    failure, and documents predate the activity feed entirely.
+    """
+    return (
+        select(
+            Document.subject_id.label("subject_id"),
+            func.max(Document.uploaded_at).label("last_upload_at"),
+        )
+        .group_by(Document.subject_id)
+        .subquery()
+    )
+
+
 @router.get("/", response_model=SubjectListResponse)
 async def list_subjects(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
+    q: str | None = Query(default=None, max_length=200),
+    sort: SubjectSort = Query(default="recent"),
+    visibility: SubjectVisibilityFilter = Query(default="all"),
+    relation: SubjectRelationFilter = Query(default="all"),
 ):
     """List the caller's personal subjects: those they OWN or SUBSCRIBED to.
 
-    Global subjects are no longer auto-included here; they are discovered via
-    ``GET /subjects/public`` and added on demand via the subscribe endpoint.
+    Backs the Home page's space list (CONTRACTS C4). Global subjects are not
+    auto-included; they are discovered via ``GET /subjects/public`` and added on
+    demand via the subscribe endpoint.
 
-    Filtering (owned OR subscribed) and the document / member counts are all
-    computed in a single SQL query via grouped subqueries — no full-table scan
-    and no per-row count round-trips (see ``build_subject_responses``).
+    ``q`` searches name + description case-insensitively (LIKE wildcards in the
+    term are escaped, so "100%" is a literal search). ``visibility`` and
+    ``relation`` narrow the set; ``sort`` defaults to ``recent`` (most recently
+    active first) because "what did I touch last" is the question the Home page
+    answers. Unknown filter/sort values are a 422 from the ``Literal`` types
+    rather than a silent fallback.
+
+    No pagination: the result is naturally bounded by how many spaces one person
+    is in. Filtering, sorting and the document / member counts all happen in a
+    single SQL query (see ``build_subject_responses``).
     """
-    # Owned OR subscribed. Reuse the caller's membership subquery via a scalar
-    # EXISTS so the WHERE stays a single grouped query inside the shared builder.
-    where = (Subject.owner_id == user.id) | (
-        select(SubjectMember.subject_id)
-        .where(
-            SubjectMember.subject_id == Subject.id,
-            SubjectMember.user_id == user.id,
-        )
-        .exists()
-    )
+    # Owned OR subscribed. Reuse the caller's membership as a correlated EXISTS
+    # so the WHERE stays one grouped query inside the shared builder.
+    is_member = _is_member_clause(user.id)
+    where = (Subject.owner_id == user.id) | is_member
+
+    if relation == "owner":
+        where = where & (Subject.owner_id == user.id)
+    elif relation == "member":
+        where = where & is_member
+
+    if visibility == "public":
+        where = where & Subject.is_global.is_(True)
+    elif visibility == "private":
+        where = where & Subject.is_global.is_(False)
+
+    search = _search_filter(q)
+    if search is not None:
+        where = where & search
+
     subjects = await build_subject_responses(
-        session, where=where, caller=user, order_by=Subject.name
+        session, where=where, caller=user, sort=sort
     )
     return SubjectListResponse(subjects=subjects)
 
 
-@router.get("/public", response_model=SubjectListResponse)
+@router.get("/public", response_model=PublicSubjectListResponse)
 async def list_public_subjects(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
+    q: str | None = Query(default=None, max_length=200),
+    sort: PublicSubjectSort = Query(default="newest"),
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    exclude_mine: bool = Query(default=True),
 ):
-    """List ALL global subjects for discovery on the community page.
+    """Discovery feed of public spaces for the Library (CONTRACTS C4).
 
-    Includes subjects the caller owns or has subscribed to; the ``is_owner`` and
-    ``is_subscribed`` flags let the frontend label them appropriately.
+    Defaults to ``sort=newest`` so each newly published space lands on top, and
+    to ``exclude_mine=true`` so spaces the caller already owns or has joined are
+    hidden — the Library is a place to find something new, and an already-joined
+    space there is noise. Pass ``exclude_mine=false`` to see the whole catalogue
+    (the ``is_owner`` / ``is_subscribed`` / ``relation`` fields label them).
 
-    Document / member counts and the caller's membership are all computed in a
-    SINGLE query via grouped subqueries — the same pattern as ``list_subjects``.
-    (Previously ``member_count`` was fetched per row, an N+1; see CONTRACTS C4.)
+    Paginated: ``limit`` caps a page at 100 (this endpoint previously returned
+    every global space unbounded), ``total`` counts the whole filtered set before
+    the window, and ``has_more`` says whether another page exists.
     """
+    where = Subject.is_global.is_(True)
+
+    if exclude_mine:
+        # ``IS DISTINCT FROM`` rather than ``!=``: an unowned space (owner
+        # deleted -> owner_id NULL) must still show up, and ``NULL != :id`` is
+        # NULL, which a WHERE drops.
+        where = where & Subject.owner_id.is_distinct_from(user.id)
+        where = where & ~_is_member_clause(user.id)
+
+    search = _search_filter(q)
+    if search is not None:
+        where = where & search
+
+    total = (
+        await session.execute(
+            select(func.count()).select_from(Subject).where(where)
+        )
+    ).scalar() or 0
+
     subjects = await build_subject_responses(
         session,
-        where=Subject.is_global.is_(True),
+        where=where,
         caller=user,
-        order_by=Subject.name,
+        sort=sort,
+        limit=limit,
+        offset=offset,
     )
-    return SubjectListResponse(subjects=subjects)
+    return PublicSubjectListResponse(
+        subjects=subjects,
+        total=total,
+        has_more=offset + len(subjects) < total,
+    )
 
 
 @router.post("/", response_model=SubjectResponse, status_code=201)
@@ -416,10 +705,23 @@ async def delete_subject(
 ):
     """Delete a subject and everything under it. Owner or admin only.
 
-    Cascades (via ORM ``delete-orphan`` relationships + DB ``ON DELETE CASCADE``)
-    to the subject's folders, documents, chunks, conversations and messages, then
-    removes the subject's on-disk upload directory. Returns 204. 404 if missing,
-    403 if the caller is neither the owner nor an admin.
+    Cascades to **everything** the space owns, by two complementary mechanisms:
+    ORM ``delete-orphan`` relationships cover ``documents`` (and their chunks),
+    ``conversations`` (and their messages) and ``subject_members``; DB
+    ``ON DELETE CASCADE`` covers ``folders``, ``activity_events``,
+    ``subject_invites``, ``study_guides``, ``quizzes`` and ``flashcard_decks``.
+    Nothing orphans in the database — including other members' documents and
+    other members' private study artifacts, which is the point worth being loud
+    about: deleting a space destroys work that is not only yours.
+
+    Then removes the subject's on-disk upload directory. That step is
+    best-effort and runs *after* the commit, so the only way to leak is files on
+    disk if ``rmtree`` raises (logged, never surfaced) — an already-committed
+    delete must not fail on a filesystem hiccup.
+
+    Returns 204. 404 if missing, 403 if the caller is neither the owner nor an
+    admin. A member who wants out but not to destroy the space wants
+    ``DELETE /subjects/{id}/subscribe`` instead.
     """
     subject = await get_subject_or_404(session, subject_id=subject_id)
 
@@ -557,10 +859,30 @@ async def unsubscribe_from_subject(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Remove the caller's own subscription (membership) to a subject.
+    """Leave a space: remove the caller's own membership (CONTRACTS C3).
 
-    400 if the caller is the owner. Idempotent: returns 204 whether or not the
-    caller was a member.
+    404 if the space is missing; 400 if the caller is the **owner** (owners
+    delete their space, they do not leave it — there would be nobody left to
+    own it). Idempotent: 204 whether or not the caller was actually a member,
+    and a second call records no second event.
+
+    Deliberately has **no ``is_global`` check**, unlike ``subscribe`` (which
+    400s on a private space because you cannot self-join one). Leaving must work
+    in a *private* space too: members get in there by invite, and a user who was
+    invited into a space must always be able to get back out. Making the exit
+    conditional on the space still being public would trap invited members the
+    moment an owner unpublished.
+
+    **Leaving leaves your data behind.** Documents you uploaded, conversations
+    you held and study artifacts you generated inside this space all stay in it
+    and remain visible to the owner and remaining members; only your membership
+    row is deleted. There is no cleanup path today, deliberately — the material
+    is often the whole reason the space exists, and silently deleting a
+    collaborator's uploads when they leave would destroy other people's work.
+    Any UI that offers this action must say so before confirming.
+
+    Returns 204 with no body: the caller already knows which space it asked
+    about, so there is nothing to send back.
     """
     subject = await get_subject_or_404(session, subject_id=subject_id)
 

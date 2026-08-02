@@ -30,9 +30,11 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
@@ -76,6 +78,17 @@ class StudyGuide(Base):
     """A generated markdown study guide, private to its creator."""
 
     __tablename__ = "study_guides"
+    # Mirrors migration a3f1c7d9e204. Declared here so the ORM metadata matches
+    # the database and `alembic revision --autogenerate` does not propose
+    # dropping an index the list endpoint depends on.
+    __table_args__ = (
+        Index(
+            "ix_study_guides_subject_user_created",
+            "subject_id",
+            "user_id",
+            text("created_at DESC"),
+        ),
+    )
 
     id: int = Column(Integer, primary_key=True, index=True)
     user_id: int = Column(
@@ -129,6 +142,15 @@ class Quiz(Base):
     """A generated quiz (a set of questions), private to its creator."""
 
     __tablename__ = "quizzes"
+    # Mirrors migration a3f1c7d9e204 — see StudyGuide.__table_args__.
+    __table_args__ = (
+        Index(
+            "ix_quizzes_subject_user_created",
+            "subject_id",
+            "user_id",
+            text("created_at DESC"),
+        ),
+    )
 
     id: int = Column(Integer, primary_key=True, index=True)
     user_id: int = Column(
@@ -303,6 +325,15 @@ class FlashcardDeck(Base):
     """A generated flashcard deck, private to its creator."""
 
     __tablename__ = "flashcard_decks"
+    # Mirrors migration a3f1c7d9e204 — see StudyGuide.__table_args__.
+    __table_args__ = (
+        Index(
+            "ix_flashcard_decks_subject_user_created",
+            "subject_id",
+            "user_id",
+            text("created_at DESC"),
+        ),
+    )
 
     id: int = Column(Integer, primary_key=True, index=True)
     user_id: int = Column(
@@ -365,6 +396,10 @@ class Flashcard(Base):
     """
 
     __tablename__ = "flashcards"
+    # Mirrors migration a3f1c7d9e204: serves the due-count aggregate on the
+    # decks list, whose predicate is
+    # ``deck_id = ? AND (due_at IS NULL OR due_at <= now())``.
+    __table_args__ = (Index("ix_flashcards_deck_due", "deck_id", "due_at"),)
 
     id: int = Column(Integer, primary_key=True, index=True)
     deck_id: int = Column(

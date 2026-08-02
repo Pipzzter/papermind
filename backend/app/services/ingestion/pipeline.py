@@ -6,10 +6,15 @@ ingestion flow, in the background (see ``services/ingestion/queue.py``):
 
 1. Mark the document ``processing`` and record its ``page_count``.
 2. Render each page to an image (PyMuPDF, offloaded to a thread).
-3. Send each page image to Gemini vision for structured chunking — pages run
-   **concurrently**, bounded by an ``asyncio.Semaphore`` (``INGESTION_CONCURRENCY``).
-   Each page's vision call is retried by ``VisionChunker``.
-4. Embed the page's chunks locally in one batch (offloaded to a thread).
+3. Send each page image to the uploader's vision model for structured chunking —
+   pages run **concurrently**, bounded by an ``asyncio.Semaphore``
+   (``INGESTION_CONCURRENCY``). Each page's vision call is retried by
+   ``VisionChunker``. Which provider runs it comes from the job (``provider`` +
+   ``api_key``); the pipeline itself is vendor-agnostic.
+4. Embed the page's chunks in one batch (offloaded to a thread). Embeddings
+   ALWAYS run on the server's OpenAI key regardless of the vision provider —
+   vectors from different models are not comparable, so one model must own the
+   whole index (see ``services/ingestion/embedder.py``).
 5. Insert ``DocumentChunk`` rows with the ``search_vector`` computed in the
    INSERT itself (``to_tsvector('simple', ...)``), committing progress as pages
    complete so pollers see movement.
@@ -75,20 +80,28 @@ class IngestionResult:
 
 
 class IngestionPipeline:
-    """Full pipeline: existing Document → vision chunks → embeddings → database."""
+    """Full pipeline: existing Document → vision chunks → embeddings → database.
+
+    ``api_key``/``provider`` describe the *uploader's* LLM credentials and are
+    only used to build a default ``VisionChunker``; they never reach the
+    embedder, which is server-keyed by design. ``api_key`` stays first-positional
+    for the existing call sites.
+    """
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         *,
+        provider: Optional[str] = None,
         concurrency: int = 4,
         renderer: Optional[PdfRenderer] = None,
         chunker: Optional[VisionChunker] = None,
         embedder=None,
     ):
         self.api_key = api_key
+        self.provider = provider
         self.renderer = renderer or PdfRenderer()
-        self.chunker = chunker or VisionChunker(api_key=api_key)
+        self.chunker = chunker or VisionChunker(provider=provider, api_key=api_key)
         self.embedder = embedder or get_embedder()
         self.concurrency = max(1, concurrency)
 
@@ -171,7 +184,7 @@ class IngestionPipeline:
 
         All DB access for a page is serialized under ``processed_lock`` because a
         single ``AsyncSession`` is not safe for concurrent use; the expensive
-        work (render, Gemini call, embedding) happens outside the lock.
+        work (render, vision call, embedding) happens outside the lock.
         """
         try:
             # Render (sync CPU) offloaded to a thread so the loop stays free.
@@ -184,11 +197,10 @@ class IngestionPipeline:
             chunk_texts = [
                 c.content for c in page_chunks.chunks if c.content.strip()
             ]
-            # Embedding (sync CPU) offloaded to a thread; batch, not one-by-one.
+            # Embedding (blocking HTTP) offloaded to a thread; batch, not
+            # one-by-one. No key is passed: the embedder is server-keyed.
             embeddings = (
-                await asyncio.to_thread(
-                    self.embedder.embed_batch, chunk_texts, self.api_key
-                )
+                await asyncio.to_thread(self.embedder.embed_batch, chunk_texts)
                 if chunk_texts
                 else []
             )

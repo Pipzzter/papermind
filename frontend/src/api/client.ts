@@ -24,7 +24,8 @@ interface RequestOptions {
 
 /**
  * Error thrown by the client. Carries the HTTP status so callers can branch
- * on it (e.g. show a friendly "no Gemini key" message on 403).
+ * on it (e.g. show a friendly "no AI key" message on 403, or surface the
+ * server's "no key for that provider" text on 422).
  */
 export class ApiError extends Error {
   status: number

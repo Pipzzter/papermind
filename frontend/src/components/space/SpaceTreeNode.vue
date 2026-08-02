@@ -23,11 +23,14 @@ export interface SpaceTreeCtx {
   activeDocumentId: number | null
   canManage: boolean
   retryingIds: Set<number>
+  /** Per-document: may the caller flip `is_global`? (ORCHESTRATOR C2 actors.) */
+  canToggleVisibility(doc: DocumentInfo): boolean
   toggle(id: number): void
   select(doc: DocumentInfo): void
   move(doc: DocumentInfo): void
   remove(doc: DocumentInfo): void
   reingest(doc: DocumentInfo): void
+  toggleVisibility(doc: DocumentInfo): void
 }
 
 const INDENT_REM = 1.05
@@ -92,10 +95,12 @@ const childIndent = computed(() => ({ paddingLeft: `${(props.depth + 1) * INDENT
           :active="ctx.activeDocumentId === doc.id"
           :can-manage="ctx.canManage"
           :retrying="ctx.retryingIds.has(doc.id)"
+          :can-toggle-visibility="ctx.canToggleVisibility(doc)"
           @select="ctx.select(doc)"
           @move="ctx.move(doc)"
           @delete="ctx.remove(doc)"
           @reingest="ctx.reingest(doc)"
+          @toggle-visibility="ctx.toggleVisibility(doc)"
         />
       </li>
     </ul>

@@ -137,24 +137,44 @@ class Settings:
     log_level: str = field(default_factory=lambda: _env_optional("LOG_LEVEL") or "INFO")
 
     # AI/LLM Settings
-    # Per-user Gemini keys are the source of truth for chat/upload, so the
-    # server-level key is optional (kept only as a convenience default).
+    # Two providers are supported for generation (chat, page vision, study
+    # tools): Gemini and OpenAI. Per-user keys are the source of truth for those,
+    # so the server-level keys below are optional convenience defaults.
     gemini_api_key: str | None = field(
         default_factory=lambda: _env_optional("GEMINI_API_KEY")
     )
     gemini_model: str = field(
         default_factory=lambda: _env_optional("GEMINI_MODEL") or "gemini-3.5-flash"
     )
+    # OPENAI_API_KEY is NOT optional in the same sense: embeddings always run on
+    # it (see below), so without it ingestion and vector search cannot work.
+    openai_api_key: str | None = field(
+        default_factory=lambda: _env_optional("OPENAI_API_KEY")
+    )
+    openai_model: str = field(
+        default_factory=lambda: _env_optional("OPENAI_MODEL") or "gpt-5.6-terra"
+    )
 
-    # Embedding model (Gemini API). gemini-embedding-001 is truncated via
-    # Matryoshka output_dimensionality to embedding_dimension (1024) so vectors
-    # fit the existing Vector(1024) chunk column. Uses each user's Gemini key.
+    # Embeddings (OpenAI, ALWAYS — regardless of which provider a user picked
+    # for generation). Vectors from different models are not comparable, so the
+    # whole index must come from one model; making this per-user would corrupt
+    # retrieval. text-embedding-3-large is OpenAI's best embedding model and is
+    # truncated via the Matryoshka `dimensions` parameter to embedding_dimension
+    # (1024) so vectors fit the existing Vector(1024) chunk column and its HNSW
+    # index (pgvector cannot HNSW-index the native 3072 dims).
     embedding_model: str = field(
         default_factory=lambda: _env_optional("EMBEDDING_MODEL")
-        or "gemini-embedding-001"
+        or "text-embedding-3-large"
     )
     embedding_dimension: int = field(
         default_factory=lambda: int(_env_optional("EMBEDDING_DIMENSION") or "1024")
+    )
+    # Re-embed chunks left without a vector (e.g. by the OpenAI embedding
+    # migration) in the background at startup. Set to "false" to run the backfill
+    # manually instead — see scripts/reembed.py.
+    reembed_on_startup: bool = field(
+        default_factory=lambda: (_env_optional("REEMBED_ON_STARTUP") or "true").lower()
+        not in ("false", "0", "no")
     )
 
     # Ingestion limits & concurrency

@@ -7,27 +7,30 @@
  *                                 by recency, search + New chat + rename/delete,
  *                                 collapsible & width-persisted.
  *   ChatPanel          (CENTER) – messages + streaming assistant + composer.
- *   MaterialsPanel     (RIGHT)  – active-Space breadcrumb + switcher, an
- *                                 "Add material" CTA (opens Session 3's
- *                                 UploadModal), and the materials tree. The
- *                                 DocumentViewer layers OVER this panel as an
- *                                 overlay so opening a citation never nukes it.
+ *   MaterialsPanel     (RIGHT)  – Space switcher, an "Add material" CTA (opens
+ *                                 Session 3's UploadModal), and the materials
+ *                                 tree. The DocumentViewer layers OVER this
+ *                                 panel as an overlay so opening a citation
+ *                                 never nukes it.
  *
  * Chat state lives in the Pinia chat store so it survives refreshes / switches.
+ *
+ * v4 (07): the page mounts NO header of its own. `meta.shell === 'full'` makes
+ * DefaultLayout render the one `AppHeader` and hand this page a
+ * `h-[calc(100dvh-var(--app-header-h))]` box, and the Space/folder/document
+ * breadcrumb is published through `useHeaderContext` (ORCHESTRATOR C2).
  */
-import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
+import { ref, onMounted, onUnmounted, watch, watchEffect, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { useMaterialsStore } from '@/stores/materials'
 import { useChatStore } from '@/stores/chat'
 import { useToast } from '@/composables/useToast'
-import type { DocumentInfo, SourceReference } from '@/types'
+import { useHeaderContext, type HeaderCrumb } from '@/composables/useHeaderContext'
+import type { AiProvider, ChatScope, DocumentInfo, SourceReference } from '@/types'
 import type { SelectionContext } from '@/components/chat/SubjectTree.vue'
+import { folderScope, pageScope, subjectScope } from '@/components/chat/chatScope'
 import AppIcon from '@/components/ui/AppIcon.vue'
-// v3 (S5): the chat page mounts the GLOBAL header in `compact` mode as its own
-// top row (DefaultLayout keeps /chat bare), replacing the bespoke bar — so the
-// nav links / ThemeToggle / UserMenu are reachable from chat (the dead-end fix).
-import AppHeader from '@/components/layout/AppHeader.vue'
 import ConversationSidebar from '@/components/chat/ConversationSidebar.vue'
 import MaterialsPanel from '@/components/chat/MaterialsPanel.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
@@ -97,24 +100,50 @@ const hasContext = computed(() => selectedContext.value !== null)
 const contextLabel = computed(
   () => contextFolder.value?.name ?? contextSubject.value?.name ?? null,
 )
-const activeFolderName = computed(() => contextFolder.value?.name ?? null)
+// ============================================================
+// Chat scope (v5 · report #10)
+// ============================================================
+// The composer's scope is EXPLICIT and lives in the store (so a conversation can
+// restore it on open). What used to live here was a `pageContext` computed off
+// "is any document open in the viewer" — which silently rerouted every message
+// to the vision agent the moment you opened a document to read it. That
+// derivation is gone: opening a document now only *offers* to focus it.
+/** Folders/documents of the active Space, offered in the scope picker. */
+const scopeFolders = computed(() =>
+  contextSubject.value ? materials.materialsFor(contextSubject.value.id).folders : [],
+)
+const scopeDocuments = computed(() =>
+  contextSubject.value ? materials.materialsFor(contextSubject.value.id).documents : [],
+)
+
+/** The scope bar picked a new scope. */
+function onScopeChange(next: ChatScope) {
+  chat.setScope(next)
+}
+
 /**
- * v3 (S5): the breadcrumb Space name links to the canonical Space page
- * `/space/{owner}/{slug}` (Session 4's route — a string link that 404s
- * gracefully until it merges). Null when the owner has no handle, so it renders
- * as plain text instead of a dead link.
+ * Re-assert the folder scope implied by the tree selection. Called after a Space
+ * switch restores that Space's last conversation (which also restores ITS scope)
+ * so clicking a folder in a not-yet-active Space still ends up folder-scoped.
  */
-const spaceLink = computed(() =>
-  contextSubject.value?.owner_username
-    ? `/space/${contextSubject.value.owner_username}/${contextSubject.value.slug}`
-    : null,
-)
-/** Page context passed to the composer for "ask about this page" mode. */
-const pageContext = computed(() =>
-  viewingDocument.value
-    ? { filename: viewingDocument.value.filename, page: viewingPage.value }
-    : null,
-)
+function syncFolderScope() {
+  const ctx = selectedContext.value
+  if (!ctx || ctx.folderId === null) return
+  const folder = materials.materialsFor(ctx.subjectId).folders.find(
+    (f) => f.id === ctx.folderId,
+  )
+  chat.setScope(folder ? folderScope(folder) : subjectScope())
+}
+
+// "This page" means the page you are looking at: turning the page in the viewer
+// moves a `page` scope with it (and its label's 1-based number). Any other scope
+// is left alone — paging through a document must not re-scope the chat.
+watch(viewingPage, (page) => {
+  const doc = viewingDocument.value
+  if (!doc || chat.scope.kind !== 'page') return
+  if (chat.scope.document_id !== doc.id) return
+  chat.setScope(pageScope(doc, page))
+})
 
 // Zero-completed-materials hint: only once the Space's materials have loaded so
 // the hint doesn't flash before we know what's indexed.
@@ -126,6 +155,42 @@ const noIndexedMaterials = computed(() => {
   return (
     !!m && m.loaded && m.documents.filter((d) => d.status === 'completed').length === 0
   )
+})
+
+// ============================================================
+// Header breadcrumb (ORCHESTRATOR C2)
+// ============================================================
+// The one AppHeader renders whatever we publish here: the active Space (linking
+// to its workbench), then the open document, or the scoping folder when no
+// document is open. `route.fullPath` is read on purpose — the router clears the
+// crumbs on every navigation, so an in-page navigation (`?c=<id>`) has to
+// re-publish them.
+const { setCrumbs } = useHeaderContext()
+watchEffect(() => {
+  void route.fullPath
+  const subject = contextSubject.value
+  if (!subject) {
+    setCrumbs([])
+    return
+  }
+  const crumbs: HeaderCrumb[] = [
+    {
+      label: subject.name,
+      icon: 'book',
+      to: subject.owner_username
+        ? {
+            name: 'space',
+            params: { owner: subject.owner_username, subjectSlug: subject.slug },
+          }
+        : undefined,
+    },
+  ]
+  if (viewingDocument.value) {
+    crumbs.push({ label: viewingDocument.value.filename, icon: 'file' })
+  } else if (contextFolder.value) {
+    crumbs.push({ label: contextFolder.value.name, icon: 'folder-open' })
+  }
+  setCrumbs(crumbs)
 })
 
 // Load subjects + the global conversation list on mount. A
@@ -201,6 +266,9 @@ watch(
     materials.ensureMaterials(subjectId)
     if (openingConversation.value) return
     await chat.restoreLastConversation(subjectId)
+    // Restoring a conversation also restores its scope, which would otherwise
+    // silently drop a folder the user just clicked in a not-yet-active Space.
+    syncFolderScope()
   },
   { immediate: true },
 )
@@ -210,8 +278,26 @@ watch(
 // persists to localStorage. The left ConversationSidebar owns its own width.
 // ============================================================
 const PANEL_WIDTH_KEY = 'papermind_chat_panel_width'
-const MIN_PANEL = 20
-const MAX_PANEL = 60
+/**
+ * v4 (07): the old 20–60 clamp defaulting to 38 gave a ~520px reading pane on a
+ * 1440px screen — an A4 page there is a thumbnail. 46% of a 1512px viewport is
+ * ~695px, so an A4 page at 1:√2 renders ~660×933: a genuinely full page. The
+ * ceiling goes to 78 (~1180px) so "maximize" is worth pressing.
+ */
+const MIN_PANEL = 25
+const MAX_PANEL = 78
+const DEFAULT_PANEL = 46
+/** Width the pane jumps to the first time a document is opened (see below). */
+const DOC_PANEL = 55
+
+/** True when the user has ever expressed a width preference (stored value). */
+function hasStoredPanelWidth(): boolean {
+  try {
+    return localStorage.getItem(PANEL_WIDTH_KEY) !== null
+  } catch {
+    return false
+  }
+}
 
 function readPanelWidth(): number {
   try {
@@ -221,10 +307,12 @@ function readPanelWidth(): number {
   } catch {
     /* ignore storage failures */
   }
-  return 38
+  return DEFAULT_PANEL
 }
 
 const panelWidth = ref(readPanelWidth())
+/** Never auto-size over a width the user chose themselves. */
+const userSizedPanel = ref(hasStoredPanelWidth())
 const isDragging = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
 
@@ -238,6 +326,7 @@ function widthFromClientX(clientX: number): number {
 }
 
 function persistPanelWidth() {
+  userSizedPanel.value = true
   try {
     localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(panelWidth.value)))
   } catch {
@@ -302,14 +391,54 @@ function onDividerKey(e: KeyboardEvent) {
 const chatWidth = computed(() => `${100 - panelWidth.value}%`)
 const sourceWidth = computed(() => `${panelWidth.value}%`)
 
+// --- Maximize toggle (driven from the viewer toolbar) ---
+const preMaximizeWidth = ref<number | null>(null)
+const panelMaximized = computed(() => panelWidth.value >= MAX_PANEL - 0.5)
+
+function toggleMaximizePanel() {
+  if (panelMaximized.value) {
+    panelWidth.value = preMaximizeWidth.value ?? DEFAULT_PANEL
+    preMaximizeWidth.value = null
+  } else {
+    preMaximizeWidth.value = panelWidth.value
+    panelWidth.value = MAX_PANEL
+  }
+  persistPanelWidth()
+}
+
+/**
+ * First document a user ever opens: widen the pane so the page actually fills
+ * it. Only for readers who have never dragged the divider — a stored width is a
+ * deliberate choice and is never overridden.
+ */
+watch(
+  () => viewingDocument.value?.id ?? null,
+  (documentId) => {
+    if (documentId === null || userSizedPanel.value) return
+    if (panelWidth.value < DOC_PANEL) panelWidth.value = DOC_PANEL
+  },
+)
+
 // ============================================================
 // Context selection + document open (from the materials panel)
 // ============================================================
+/**
+ * Tree selection. Picking a Space widens the scope back to the whole space;
+ * picking a folder scopes to that folder AND labels the chip with its name — the
+ * folder scope shipped before v5, it just had nothing on screen saying so.
+ */
 function onSelectContext(ctx: SelectionContext) {
   spaceNotFound.value = false
   selectedContext.value = ctx
+  if (ctx.folderId === null) chat.setScope(subjectScope())
+  else syncFolderScope()
 }
 
+/**
+ * Tree document row: open the viewer, and NOTHING else. Scoping the chat to the
+ * document is offered by the scope bar ("Focus {filename}") rather than done
+ * behind the user's back — auto-scoping here is the mistake #10 was about.
+ */
 function onTreeOpenDocument(payload: { subjectId: number; doc: DocumentInfo }) {
   openDocument(payload.doc)
 }
@@ -385,15 +514,20 @@ async function onNewSubjectCreated(subjectId: number) {
 // ============================================================
 // Chat (streaming through the store)
 // ============================================================
-async function onSend(message: string) {
-  const ctx = selectedContext.value
-  if (!ctx) return
+// `provider` is the composer's per-request override (null = account default);
+// it rides along on every send so the picked model applies to THIS turn only.
+// ONE send path (ORCHESTRATOR C4): the active scope decides the endpoint. A
+// `page` turn carries its own document id, so it borrows that document's Space
+// for bookkeeping (last-open conversation + history refresh) when the tree has
+// no Space selected.
+async function onSend(message: string, provider: AiProvider | null = null) {
+  const scope = chat.scope
+  const subjectId =
+    selectedContext.value?.subjectId ??
+    (scope.kind === 'page' ? (viewingDocument.value?.subject_id ?? null) : null)
+  if (subjectId === null) return
   try {
-    await chat.sendMessage({
-      message,
-      subjectId: ctx.subjectId,
-      folderId: ctx.folderId,
-    })
+    await chat.sendMessage({ message, subjectId, scope, provider })
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 403)) {
       console.error('Chat failed:', e)
@@ -401,29 +535,25 @@ async function onSend(message: string) {
   }
 }
 
-async function onAskPage(message: string) {
+/**
+ * The viewer's "Ask about this page" button. Before v5 this only scrolled the
+ * chat panel — the label was a lie. Now it does what it says: set a `page`
+ * scope on the document + page being read, then hand the user the composer.
+ * PDF-only, because the vision agent renders a page image (the endpoint 422s on
+ * anything else; the button is already PDF-gated in the pane).
+ */
+function onAskPage() {
   const doc = viewingDocument.value
-  if (!doc) return
-  const displayContent = `[Page ${viewingPage.value + 1} of ${doc.filename}] ${message}`
-  try {
-    await chat.sendPageQuestion({
-      message,
-      subjectId: doc.subject_id,
-      documentId: doc.id,
-      pageNumber: viewingPage.value,
-      displayContent,
-    })
-  } catch (e) {
-    if (!(e instanceof ApiError && e.status === 403)) {
-      console.error('Page chat failed:', e)
-    }
-  }
+  if (!doc || doc.file_type !== 'pdf') return
+  chat.setScope(pageScope(doc, viewingPage.value))
+  chatPanelRef.value?.scrollToBottom()
+  chatPanelRef.value?.focusComposer()
 }
 
 /** Retry a failed assistant turn: drop the failed pair, re-send the user text. */
-function onRetry() {
+function onRetry(provider: AiProvider | null = null) {
   const text = chat.popFailedTurnForRetry()
-  if (text) onSend(text)
+  if (text) onSend(text, provider)
 }
 
 // ============================================================
@@ -456,56 +586,11 @@ function onCitationClick(source: SourceReference) {
 </script>
 
 <template>
-  <div class="flex h-screen flex-col text-ink">
-    <!-- ===================== Global header (compact) =====================
-         The shell's AppHeader replaces chat's old bespoke bar: it carries the
-         Home/Library/Chat/Study nav, ThemeToggle and UserMenu (identity/logout
-         reachable without the logo-only escape), plus the space-context
-         breadcrumb in its #context slot. It sits as a shrink-0 row above the
-         full-height 3-pane body, so the header + body fill the viewport with no
-         double scrollbars. -->
-    <AppHeader compact>
-      <template #context>
-        <div class="flex min-w-0 items-center gap-2">
-          <span class="hidden h-6 w-px shrink-0 bg-line sm:block" aria-hidden="true" />
-          <template v-if="contextSubject">
-            <!-- Space name -> the canonical Space page (Session 4's route). -->
-            <RouterLink
-              v-if="spaceLink"
-              :to="spaceLink"
-              class="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent/10 px-3 py-1.5 text-sm transition-colors hover:border-accent/50 hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-              :title="`Open the ${contextSubject.name} space`"
-            >
-              <AppIcon
-                :name="contextFolder ? 'folder-open' : 'book'"
-                class="h-4 w-4 shrink-0 text-accent-soft"
-              />
-              <span class="min-w-0 truncate font-medium text-ink">{{ contextSubject.name }}</span>
-              <template v-if="contextFolder">
-                <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                <span class="min-w-0 truncate text-ink-soft">{{ contextFolder.name }}</span>
-              </template>
-            </RouterLink>
-            <!-- Fallback when the owner has no handle: plain (unlinked) chip. -->
-            <span
-              v-else
-              class="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent/10 px-3 py-1.5 text-sm"
-            >
-              <AppIcon
-                :name="contextFolder ? 'folder-open' : 'book'"
-                class="h-4 w-4 shrink-0 text-accent-soft"
-              />
-              <span class="min-w-0 truncate font-medium text-ink">{{ contextSubject.name }}</span>
-              <template v-if="contextFolder">
-                <AppIcon name="chevron-right" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                <span class="min-w-0 truncate text-ink-soft">{{ contextFolder.name }}</span>
-              </template>
-            </span>
-          </template>
-          <span v-else class="text-sm text-ink-muted">No Space selected</span>
-        </div>
-      </template>
-    </AppHeader>
+  <div class="flex h-full flex-col text-ink" data-testid="chat-page">
+    <!-- DefaultLayout owns the header and hands this page the full
+         `h-[calc(100dvh-var(--app-header-h))]` box (meta.shell === 'full'), so
+         the page is just a column that fills its parent — no `h-screen`, which
+         would overflow by the header's height. -->
 
     <!-- "Space not found" notice for an unknown deep link. -->
     <div
@@ -540,12 +625,15 @@ function onCitationClick(source: SourceReference) {
             ref="chatPanelRef"
             :has-context="hasContext"
             :context-label="contextLabel"
-            :page-context="pageContext"
+            :scope="chat.scope"
+            :folders="scopeFolders"
+            :documents="scopeDocuments"
+            :open-document="viewingDocument"
+            :open-page="viewingPage"
             :no-indexed-materials="noIndexedMaterials"
             @send="onSend"
-            @ask-page="onAskPage"
             @cite="onCitationClick"
-            @clear-page="closeViewer"
+            @update:scope="onScopeChange"
             @retry="onRetry"
             @add-material="onAddMaterialFromChat"
           />
@@ -557,9 +645,9 @@ function onCitationClick(source: SourceReference) {
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize chat and materials panels"
-          :aria-valuenow="Math.round(100 - panelWidth)"
-          aria-valuemin="40"
-          aria-valuemax="80"
+          :aria-valuenow="Math.round(panelWidth)"
+          :aria-valuemin="MIN_PANEL"
+          :aria-valuemax="MAX_PANEL"
           tabindex="0"
           @mousedown="startDrag"
           @touchstart="startTouchDrag"
@@ -581,7 +669,6 @@ function onCitationClick(source: SourceReference) {
           <MaterialsPanel
             :selected="selectedContext"
             :active-subject="contextSubject"
-            :active-folder-name="activeFolderName"
             :active-document-id="activeDocumentId"
             @select-context="onSelectContext"
             @open-document="onTreeOpenDocument"
@@ -596,8 +683,10 @@ function onCitationClick(source: SourceReference) {
               :document="viewingDocument"
               v-model:page="viewingPage"
               :streaming="chat.streaming"
+              :maximized="panelMaximized"
               @close="closeViewer"
-              @ask-page="chatPanelRef?.scrollToBottom()"
+              @ask-page="onAskPage"
+              @toggle-maximize="toggleMaximizePanel"
             />
           </div>
         </div>

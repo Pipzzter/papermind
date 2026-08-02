@@ -1,8 +1,15 @@
 """
 RAG Chat Agent
 ===============
-Main chat agent that uses hybrid retrieval + Gemini LLM to answer questions
-about the user's documents with citations.
+Main chat agent that uses hybrid retrieval + an LLM to answer questions about the
+user's documents with citations.
+
+The agent is **provider-agnostic**: it is handed a ready
+:class:`~app.services.agents.providers.BaseLLMClient` (the router resolves which
+provider and key to use via the orchestrator) and only ever calls the neutral
+``generate`` / ``generate_stream`` surface. Retrieval needs no key at all —
+embeddings always run on the server's OpenAI key so every vector in the index
+stays comparable.
 
 Supports both a one-shot ``chat`` (returns a complete :class:`ChatResponse`) and
 a streaming ``chat_stream`` async generator that yields text deltas and then the
@@ -28,7 +35,7 @@ from app.services.access import (
     get_subject_or_404,
     visible_document_ids,
 )
-from app.services.agents.llm_client import GeminiClient
+from app.services.agents.providers import BaseLLMClient
 from app.services.agents.rag_chat.retriever import HybridRetriever, RetrievalResult
 
 logger = logging.getLogger(__name__)
@@ -83,15 +90,24 @@ class _PreparedTurn:
     conversation: Conversation
     prompt: str
     source_refs: list[SourceReference]
+    #: Scope of THIS turn, written onto the conversation in the same commit as
+    #: the answer (CONTRACTS C4). ``'subject'`` when neither narrow field is set.
+    scope_kind: str = "subject"
+    scope_folder_id: Optional[int] = None
+    scope_document_id: Optional[int] = None
 
 
 class RagChatAgent:
-    """RAG-based chat agent for answering subject-specific questions."""
+    """RAG-based chat agent for answering subject-specific questions.
 
-    def __init__(self, api_key: Optional[str] = None):
+    ``client`` is whatever provider the caller resolved for this request; the
+    agent never constructs one itself, so provider selection lives in exactly one
+    place (the orchestrator) instead of being re-decided per feature.
+    """
+
+    def __init__(self, client: BaseLLMClient):
         self.retriever = HybridRetriever()
-        self.llm = GeminiClient(api_key=api_key)
-        self.api_key = api_key
+        self.llm = client
 
     async def chat(
         self,
@@ -118,7 +134,7 @@ class RagChatAgent:
 
         await self._persist_assistant_message(
             session,
-            prepared.conversation,
+            prepared,
             content=response.text,
             source_refs=prepared.source_refs,
             first_user_message=request.message,
@@ -181,7 +197,7 @@ class RagChatAgent:
 
         await self._persist_assistant_message(
             session,
-            prepared.conversation,
+            prepared,
             content=answer,
             source_refs=prepared.source_refs,
             first_user_message=request.message,
@@ -202,7 +218,10 @@ class RagChatAgent:
         """Best-effort persist of a partial assistant reply on abort/stream-error.
 
         Called from :meth:`chat_stream`'s failure/abort branch. No-op when nothing
-        streamed yet (the user turn is already durable from ``_prepare_turn``).
+        streamed yet (the user turn is already durable from ``_prepare_turn``) —
+        which is also why a turn that produced NO text never moves the
+        conversation's remembered scope: the write lives in
+        ``_persist_assistant_message``, which this returns before reaching.
         Swallows its own errors so it never masks the original failure that is
         being propagated. The streaming loop performs no DB writes, so at the
         point of interruption the session is clean (the user turn was already
@@ -215,7 +234,7 @@ class RagChatAgent:
         try:
             await self._persist_assistant_message(
                 session,
-                prepared.conversation,
+                prepared,
                 content=partial,
                 source_refs=[],
                 first_user_message=prepared.conversation.title or "",
@@ -254,24 +273,35 @@ class RagChatAgent:
         await session.commit()
 
         # 3. Retrieve relevant chunks.
-        # Folder scope: if a folder_id is in play, restrict retrieval to documents
-        # in that folder's subtree (the folder + all descendant folders). subject_id
-        # filtering is kept too (defense in depth). No folder_id => whole subject.
-        folder_scope: Optional[list[int]] = None
-        if request.folder_id is not None:
-            folder_scope = await collect_folder_subtree_document_ids(
+        # Narrow scope (CONTRACTS C4). The schema guarantees at most one of
+        # document_id / folder_id is set, and the router has already validated
+        # that whichever it is belongs to this subject:
+        #   - document_id -> exactly that one document
+        #   - folder_id   -> that folder's subtree (the folder + all descendants)
+        #   - neither     -> None, the whole subject
+        # subject_id filtering is kept either way (defense in depth).
+        narrow_scope: Optional[list[int]] = None
+        scope_kind = "subject"
+        if request.document_id is not None:
+            narrow_scope = [request.document_id]
+            scope_kind = "document"
+        elif request.folder_id is not None:
+            narrow_scope = await collect_folder_subtree_document_ids(
                 session,
                 subject_id=request.subject_id,
                 folder_id=request.folder_id,
             )
+            scope_kind = "folder"
 
         # Visibility scope (DECISIONS D2 / CONTRACTS C5): a community member of a
         # PUBLIC space must never retrieve another user's "Only me" (is_global=
         # False) document. `None` = unrestricted (owner/member); else only these
-        # ids. Intersect with the folder scope before hitting the retriever.
+        # ids. Intersect with the narrow scope before hitting the retriever, so
+        # naming a hidden document by id yields an EMPTY candidate set rather
+        # than access to it.
         subject = await get_subject_or_404(session, subject_id=request.subject_id)
         visible_scope = await visible_document_ids(session, subject, user_id)
-        document_ids = _intersect_scopes(folder_scope, visible_scope)
+        document_ids = _intersect_scopes(narrow_scope, visible_scope)
 
         retrieval_results = await self.retriever.search(
             session,
@@ -279,7 +309,6 @@ class RagChatAgent:
             request.subject_id,
             top_k=5,
             document_ids=document_ids,
-            api_key=self.api_key,
         )
 
         # 4. Hydrate the retrieved chunks with real chunk + document data.
@@ -320,6 +349,9 @@ class RagChatAgent:
             conversation=conversation,
             prompt=prompt,
             source_refs=source_refs,
+            scope_kind=scope_kind,
+            scope_folder_id=request.folder_id,
+            scope_document_id=request.document_id,
         )
 
     async def _hydrate_results(
@@ -378,13 +410,20 @@ class RagChatAgent:
     async def _persist_assistant_message(
         self,
         session: AsyncSession,
-        conversation: Conversation,
+        prepared: _PreparedTurn,
         *,
         content: str,
         source_refs: list[SourceReference],
         first_user_message: str,
     ) -> None:
-        """Save the assistant message + sources and auto-title on first turn."""
+        """Save the assistant message + sources, auto-title, and record the scope.
+
+        The scope columns are written HERE — in the same commit as the answer,
+        not alongside the earlier user-message commit in ``_prepare_turn`` — so a
+        turn that produced no text at all leaves the conversation's remembered
+        scope untouched. Last turn wins (CONTRACTS C4).
+        """
+        conversation = prepared.conversation
         assistant_message = Message(
             conversation_id=conversation.id,
             role="assistant",
@@ -396,6 +435,12 @@ class RagChatAgent:
         # Auto-title from the first user message (first ~60 chars).
         if not conversation.title:
             conversation.title = first_user_message[:60]
+
+        conversation.set_scope(
+            prepared.scope_kind,
+            folder_id=prepared.scope_folder_id,
+            document_id=prepared.scope_document_id,
+        )
 
         await session.commit()
 

@@ -14,7 +14,8 @@ afterEach(() => {
   document.querySelectorAll(`script[src="${GIS_SRC}"]`).forEach((s) => s.remove())
   // Reset the mocked GIS API + theme singleton so tests stay independent.
   delete (window as GisWindow).google
-  useTheme().setTheme('system')
+  // v4 (ORCHESTRATOR C6): the theme is 'light' | 'dark' only — 'light' resets it.
+  useTheme().setTheme('light')
 })
 
 describe('GoogleSignInButton (feature flag)', () => {

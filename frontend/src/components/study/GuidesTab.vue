@@ -13,9 +13,18 @@ import StatusBadge from '@/components/study/StatusBadge.vue'
 import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { useToast } from '@/composables/useToast'
-import type { StudyScope } from '@/types'
+import type { AiProvider, StudyScope } from '@/types'
 
-const props = defineProps<{ subjectId: number }>()
+const props = withDefaults(
+  defineProps<{
+    subjectId: number
+    /** Material open in the workbench — seeds the generate modal's scope. */
+    defaultDocumentId?: number | null
+    /** Folder open in the workbench — seeds the modal's scope when no doc is. */
+    defaultFolderId?: number | null
+  }>(),
+  { defaultDocumentId: null, defaultFolderId: null },
+)
 const study = useStudyStore()
 
 const openGuideId = ref<number | null>(null)
@@ -28,13 +37,18 @@ const deleting = ref(false)
 
 const guides = computed(() => study.studyFor(props.subjectId).guides)
 
-async function onGenerate(payload: { scope: StudyScope; name: string }) {
+async function onGenerate(payload: {
+  scope: StudyScope
+  name: string
+  provider: AiProvider | null
+}) {
   submitting.value = true
   modalError.value = ''
   try {
     await study.createGuide({
       ...payload.scope,
       title: payload.name || undefined,
+      provider: payload.provider,
     })
     showModal.value = false
   } catch (e) {
@@ -133,6 +147,8 @@ async function confirmRemove() {
       :open="showModal"
       title="Generate study guide"
       :subject-id="subjectId"
+      :default-document-id="defaultDocumentId"
+      :default-folder-id="defaultFolderId"
       name-label="Guide title"
       name-placeholder="e.g. Thermodynamics overview"
       :submitting="submitting"

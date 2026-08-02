@@ -14,6 +14,10 @@
  * element (no Authorization header), so non-PDF content is fetched as an
  * authenticated blob/text with a request-id staleness guard + object-URL
  * cleanup, mirroring PdfViewerPane. "Ask about this page" is PDF-only.
+ *
+ * v4 (07): images share the PDF pane's zoom model via `useDocumentZoom` — same
+ * fit-page default, same ±/0 keys, same ctrl-wheel and drag-to-pan — so the two
+ * pixel formats behave identically. Markdown/text are unchanged (they reflow).
  */
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { documentsApi } from '@/api/services'
@@ -21,6 +25,7 @@ import { renderStudyMarkdown } from '@/components/study/markdown'
 import type { DocumentInfo } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import PdfViewerPane from './PdfViewerPane.vue'
+import { CSS_DPI, useDocumentZoom } from './useDocumentZoom'
 
 const props = defineProps<{
   document: DocumentInfo
@@ -28,15 +33,53 @@ const props = defineProps<{
   page: number
   /** Disable the PDF ask-page button while a generation is streaming. */
   streaming?: boolean
+  /** True when the parent has widened the pane to its maximum. */
+  maximized?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'update:page', page: number): void
   (e: 'close'): void
   (e: 'ask-page'): void
+  (e: 'toggle-maximize'): void
 }>()
 
 const isPdf = computed(() => props.document.file_type === 'pdf')
+const isImage = computed(() => props.document.file_type === 'image')
+
+// --- Image zoom (shared model). An uploaded image has no notion of DPI, so it
+// is treated as 1 image pixel = 1 CSS pixel: `100%` really is actual size.
+const zoom = useDocumentZoom({ storageKey: 'papermind_image_zoom' })
+const imageScrollRef = zoom.scrollRef
+
+const imageStyle = computed(() =>
+  zoom.displayWidth.value !== null
+    ? { width: `${Math.round(zoom.displayWidth.value)}px`, maxWidth: 'none' }
+    : { width: '100%', maxWidth: 'none' },
+)
+
+/**
+ * Loading placeholder box for the image viewer. Same bug and same fix as
+ * `PdfViewerPane`'s `SKELETON_STYLE` (fixes-v5 #3c): `h-full` inside a
+ * `min-h-full` flex parent resolved to `auto`, so `aspect-ratio` produced a 0x0
+ * element and the pane looked empty while the blob downloaded. 3:4 here (a
+ * photo/scan), not A4.
+ */
+const SKELETON_STYLE = {
+  width: '28rem',
+  maxWidth: '100%',
+  minHeight: '18rem',
+  aspectRatio: '3 / 4',
+} as const
+const zoomLabel = computed(() => {
+  if (zoom.mode.value.kind === 'fit-page') return 'Fit'
+  if (zoom.mode.value.kind === 'fit-width') return 'Width'
+  return `${zoom.percent.value}%`
+})
+function onImageLoad(event: Event) {
+  const img = event.target as HTMLImageElement
+  zoom.setNatural(img.naturalWidth, img.naturalHeight, CSS_DPI)
+}
 
 // --- Non-PDF content (authenticated blob / text) ---------------------------
 const loading = ref(false)
@@ -132,9 +175,11 @@ async function openOrDownload(mode: 'open' | 'download') {
     :document="document"
     :page="page"
     :streaming="streaming"
+    :maximized="maximized"
     @update:page="(p) => emit('update:page', p)"
     @close="emit('close')"
     @ask-page="emit('ask-page')"
+    @toggle-maximize="emit('toggle-maximize')"
   />
 
   <!-- Non-PDF families (image / markdown / text). -->
@@ -153,26 +198,89 @@ async function openOrDownload(mode: 'open' | 'download') {
       <span class="mx-1 min-w-0 flex-1 truncate text-center text-sm font-medium text-ink">
         {{ document.filename }}
       </span>
-      <div class="flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface p-0.5">
+      <div class="flex shrink-0 items-center gap-1.5">
+        <!-- Image zoom cluster (pixel formats only — text reflows). -->
+        <div
+          v-if="isImage"
+          class="flex items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5"
+        >
+          <button
+            type="button"
+            class="grid h-7 w-7 place-items-center rounded-md text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-30"
+            :disabled="!zoom.canZoomOut.value"
+            aria-label="Zoom out"
+            title="Zoom out"
+            @click="zoom.zoomOut()"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-4 w-4" aria-hidden="true">
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="min-w-[3.25rem] rounded-md px-1 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+            title="Reset zoom"
+            aria-label="Reset zoom"
+            @click="zoom.reset()"
+          >
+            {{ zoomLabel }}
+          </button>
+          <button
+            type="button"
+            class="grid h-7 w-7 place-items-center rounded-md text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-30"
+            :disabled="!zoom.canZoomIn.value"
+            aria-label="Zoom in"
+            title="Zoom in"
+            @click="zoom.zoomIn()"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-4 w-4" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-1 rounded-lg border border-line bg-surface p-0.5">
+          <button
+            type="button"
+            class="grid h-7 w-7 place-items-center rounded-md text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-40"
+            :disabled="actionLoading"
+            title="Open in a new tab"
+            aria-label="Open in a new tab"
+            @click="openOrDownload('open')"
+          >
+            <AppIcon :name="actionLoading ? 'spinner' : 'external'" class="h-4 w-4" :class="actionLoading ? 'animate-spin' : ''" />
+          </button>
+          <button
+            type="button"
+            class="grid h-7 w-7 place-items-center rounded-md text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-40"
+            :disabled="actionLoading"
+            title="Download"
+            aria-label="Download"
+            @click="openOrDownload('download')"
+          >
+            <AppIcon name="download" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <!-- Widen the whole pane (the parent owns the split). -->
         <button
           type="button"
-          class="grid h-7 w-7 place-items-center rounded-md text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-40"
-          :disabled="actionLoading"
-          title="Open in a new tab"
-          aria-label="Open in a new tab"
-          @click="openOrDownload('open')"
+          class="grid h-8 w-8 place-items-center rounded-lg border border-line bg-surface text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+          :title="maximized ? 'Restore pane width' : 'Widen the reading pane'"
+          :aria-label="maximized ? 'Restore pane width' : 'Widen the reading pane'"
+          :aria-pressed="maximized ? 'true' : 'false'"
+          @click="emit('toggle-maximize')"
         >
-          <AppIcon :name="actionLoading ? 'spinner' : 'external'" class="h-4 w-4" :class="actionLoading ? 'animate-spin' : ''" />
-        </button>
-        <button
-          type="button"
-          class="grid h-7 w-7 place-items-center rounded-md text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-40"
-          :disabled="actionLoading"
-          title="Download"
-          aria-label="Download"
-          @click="openOrDownload('download')"
-        >
-          <AppIcon name="download" class="h-4 w-4" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4" aria-hidden="true">
+            <template v-if="maximized">
+              <path d="M10 4v6H4M14 20v-6h6" />
+              <path d="M4 20l6-6M20 4l-6 6" />
+            </template>
+            <template v-else>
+              <path d="M4 10V4h6M20 14v6h-6" />
+              <path d="M4 4l6 6M20 20l-6-6" />
+            </template>
+          </svg>
         </button>
       </div>
     </div>
@@ -188,40 +296,59 @@ async function openOrDownload(mode: 'open' | 'download') {
       </button>
     </div>
 
-    <div class="scroll-thin flex-1 overflow-auto p-3 sm:p-4">
-      <!-- Load error -->
+    <!-- Load error -->
+    <div v-if="error" class="scroll-thin flex-1 overflow-auto p-3 sm:p-4">
       <div
-        v-if="error"
         class="mx-auto flex max-w-3xl flex-col items-center rounded-xl border border-danger/40 bg-danger/10 px-6 py-10 text-center"
       >
         <AppIcon name="alert" class="h-6 w-6 text-danger" />
         <p class="mt-2 text-sm text-danger">{{ error }}</p>
         <button type="button" class="btn-ghost mt-4 px-4 py-2 text-sm" @click="loadContent()">Retry</button>
       </div>
+    </div>
 
-      <!-- Image -->
-      <div v-else-if="document.file_type === 'image'" data-testid="image-viewer">
+    <!-- Image — its own zoomable, pannable scroll box (same model as the PDF). -->
+    <div
+      v-else-if="isImage"
+      ref="imageScrollRef"
+      data-testid="image-viewer"
+      class="scroll-thin relative flex-1 overflow-auto bg-canvas-soft outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50"
+      tabindex="0"
+      role="group"
+      aria-label="Image view — Ctrl and scroll to zoom, plus and minus keys to step, 0 to fit"
+      :class="zoom.isPannable.value ? (zoom.isPanning.value ? 'cursor-grabbing' : 'cursor-grab') : ''"
+      @wheel="zoom.onWheel"
+      @keydown="zoom.onKeydown"
+      @dblclick="zoom.onDoubleClick"
+      @pointerdown="zoom.onPointerDown"
+    >
+      <div class="flex min-h-full w-fit min-w-full items-center justify-center p-3 sm:p-4">
         <img
           v-if="imageUrl"
           :src="imageUrl"
           :alt="document.filename"
-          class="mx-auto max-w-full rounded-xl border border-line shadow-elevated"
+          class="h-auto shrink-0 select-none rounded-lg border border-line bg-surface shadow-elevated"
+          draggable="false"
+          :style="imageStyle"
+          @load="onImageLoad"
         />
         <div
           v-else
-          class="mx-auto aspect-[3/4] w-full max-w-3xl animate-pulse rounded-xl border border-line bg-surface/60"
+          data-testid="image-skeleton"
+          class="animate-pulse rounded-lg border border-line bg-surface/60"
+          :style="SKELETON_STYLE"
         />
       </div>
+    </div>
 
-      <!-- Markdown (rendered) -->
+    <!-- Markdown / plain text (reflowing formats — no zoom model needed). -->
+    <div v-else class="scroll-thin flex-1 overflow-auto p-3 sm:p-4">
       <div
-        v-else-if="document.file_type === 'markdown'"
+        v-if="document.file_type === 'markdown'"
         data-testid="markdown-viewer"
         class="markdown mx-auto max-w-3xl"
         v-html="renderedHtml"
       />
-
-      <!-- Plain text -->
       <pre
         v-else
         data-testid="text-viewer"

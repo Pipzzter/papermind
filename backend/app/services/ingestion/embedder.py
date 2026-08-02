@@ -1,17 +1,29 @@
 """
-Gemini Embedder
+OpenAI Embedder
 ===============
-Generates text embeddings via the Google Gemini API (``google-genai``) using the
-requesting user's per-user API key. No local model, no multi-GB download.
+Generates text embeddings via the OpenAI API using the **server's** key
+(``OPENAI_API_KEY``), always — regardless of which provider a user picked for
+chat/generation, and regardless of which key they uploaded.
 
-``gemini-embedding-001`` is truncated (Matryoshka ``output_dimensionality``) to
-1024 dims so vectors drop straight into the existing ``Vector(1024)`` chunk
-column and its HNSW index. Vectors are L2-normalized. Documents are embedded with
-the ``RETRIEVAL_DOCUMENT`` task type and queries with ``RETRIEVAL_QUERY`` (Gemini
-uses asymmetric embeddings, which improves retrieval quality).
+Why not per-user, like generation? Because every vector in ``document_chunks``
+lives in one shared index. Embeddings from different models are not comparable,
+so letting each user pick would mean a query embedded by model A ranked against
+documents embedded by model B — silently wrong results. One model for the whole
+corpus is the only correct option, so the server owns this key.
 
-NOTE: embeddings from different models are not comparable. Any documents ingested
-with a previous (local) model must be re-ingested to be vector-searchable again.
+``text-embedding-3-large`` is OpenAI's best embedding model. It is truncated via
+the Matryoshka ``dimensions`` parameter to 1024 dims so vectors drop straight
+into the existing ``Vector(1024)`` chunk column and its HNSW index — pgvector
+cannot HNSW-index the model's native 3072 dims (the index limit is 2000). Even
+truncated, it outperforms the older ada-002 at full width.
+
+Vectors are L2-normalized. Unlike Gemini, OpenAI embeddings are symmetric: the
+same model embeds documents and queries with no task-type distinction.
+
+NOTE: embeddings from different models are not comparable. Documents ingested
+before the switch to OpenAI have their vectors cleared by the
+``a1c4e7b2f905`` migration and are re-embedded by
+``app/services/ingestion/reembed.py``.
 """
 
 import logging
@@ -19,20 +31,21 @@ import math
 from functools import lru_cache
 from typing import Optional
 
-from google import genai
-from google.genai import types
+from openai import OpenAI
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-#: Gemini caps a single ``embed_content`` call at 100 inputs.
+#: Keep a single request comfortably under OpenAI's per-request input cap.
 _MAX_BATCH = 100
 
-#: Task types for asymmetric retrieval embeddings.
-_TASK_DOCUMENT = "RETRIEVAL_DOCUMENT"
-_TASK_QUERY = "RETRIEVAL_QUERY"
+#: Raised (as ValueError) when the server has no OpenAI key configured.
+_NO_KEY_MESSAGE = (
+    "OPENAI_API_KEY is not configured on the server. Embeddings always use the "
+    "server's OpenAI key, so ingestion and search cannot run without it."
+)
 
 
 def _normalize(values: list[float]) -> list[float]:
@@ -44,60 +57,60 @@ def _normalize(values: list[float]) -> list[float]:
 
 
 @retry(reraise=True, stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8))
-def _embed_call(client, model: str, contents: list[str], task_type: str, dim: int):
-    """One Gemini embed request with exponential-backoff retries on failure."""
-    return client.models.embed_content(
-        model=model,
-        contents=contents,
-        config=types.EmbedContentConfig(
-            task_type=task_type,
-            output_dimensionality=dim,
-        ),
-    )
+def _embed_call(client: OpenAI, model: str, contents: list[str], dim: int):
+    """One OpenAI embeddings request with exponential-backoff retries."""
+    return client.embeddings.create(model=model, input=contents, dimensions=dim)
 
 
-class GeminiEmbedder:
-    """Embeds text via the Gemini API. The API key is supplied per call.
+class OpenAIEmbedder:
+    """Embeds text via the OpenAI API using the server-configured key.
 
     Both methods are blocking (network I/O) — call them via ``asyncio.to_thread``
     from async code, exactly as the pipeline and retriever do.
     """
 
     def __init__(
-        self, model: Optional[str] = None, dimension: Optional[int] = None
+        self,
+        model: Optional[str] = None,
+        dimension: Optional[int] = None,
+        api_key: Optional[str] = None,
     ) -> None:
         settings = get_settings()
         self.model = model or settings.embedding_model
         self.dimension = dimension or settings.embedding_dimension
+        # Resolved lazily in ``_client`` so importing this module never requires
+        # a key — tests and key-less dev boots still work.
+        self._api_key = api_key or settings.openai_api_key
 
-    def _embed(
-        self, texts: list[str], task_type: str, api_key: str
-    ) -> list[list[float]]:
-        if not api_key:
-            raise ValueError("A Gemini API key is required to generate embeddings")
-        client = genai.Client(api_key=api_key)
+    def _client(self) -> OpenAI:
+        if not self._api_key:
+            raise ValueError(_NO_KEY_MESSAGE)
+        return OpenAI(api_key=self._api_key)
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
+        client = self._client()
         vectors: list[list[float]] = []
         for start in range(0, len(texts), _MAX_BATCH):
             batch = texts[start : start + _MAX_BATCH]
-            response = _embed_call(
-                client, self.model, batch, task_type, self.dimension
-            )
-            vectors.extend(_normalize(list(e.values)) for e in response.embeddings)
+            response = _embed_call(client, self.model, batch, self.dimension)
+            # OpenAI returns items in input order, but sort by index to be safe.
+            ordered = sorted(response.data, key=lambda item: item.index)
+            vectors.extend(_normalize(list(item.embedding)) for item in ordered)
         return vectors
 
-    def embed_batch(self, texts: list[str], api_key: str) -> list[list[float]]:
-        """Embed document chunks (``RETRIEVAL_DOCUMENT``)."""
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        """Embed document chunks."""
         if not texts:
             return []
-        logger.info("Embedding %d texts via Gemini (%s)", len(texts), self.model)
-        return self._embed(texts, _TASK_DOCUMENT, api_key)
+        logger.info("Embedding %d texts via OpenAI (%s)", len(texts), self.model)
+        return self._embed(texts)
 
-    def embed_text(self, text: str, api_key: str) -> list[float]:
-        """Embed a single search query (``RETRIEVAL_QUERY``)."""
-        return self._embed([text], _TASK_QUERY, api_key)[0]
+    def embed_text(self, text: str) -> list[float]:
+        """Embed a single search query."""
+        return self._embed([text])[0]
 
 
 @lru_cache(maxsize=1)
-def get_embedder() -> GeminiEmbedder:
-    """Singleton embedder (stateless — the API key is passed on each call)."""
-    return GeminiEmbedder()
+def get_embedder() -> OpenAIEmbedder:
+    """Singleton embedder (stateless — the server key is read from settings)."""
+    return OpenAIEmbedder()

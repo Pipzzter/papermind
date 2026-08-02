@@ -41,8 +41,18 @@ class User(Base):
     # ``/u/:username`` and never expose the user's email.
     github_url: str | None = Column(String(255), nullable=True)
     bio: str | None = Column(String(500), nullable=True)
-    # User's own Gemini API key, encrypted at rest (Fernet). Nullable until set.
+    # The user's own AI provider keys, each encrypted at rest (Fernet) and
+    # nullable until set. A user may hold either, both, or neither; the
+    # orchestrator (services/agents/providers/orchestrator.py) picks which one
+    # runs a given request. NOTE: these cover *generation* only — embeddings
+    # always use the server's OPENAI_API_KEY so the vector index stays coherent.
     gemini_api_key_encrypted: str = Column(Text, nullable=True)
+    openai_api_key_encrypted: str | None = Column(Text, nullable=True)
+    # The user's preferred provider ("gemini" | "openai") when both keys are set.
+    # Nullable: with one key there is nothing to choose, and the orchestrator
+    # falls back to whichever key exists. An unusable value (provider key later
+    # removed) is ignored rather than erroring.
+    ai_provider: str | None = Column(String(16), nullable=True)
     # Admins may publish global content and list all users. Bootstrapped from the
     # ADMIN_EMAILS setting on register/login (see services/auth.py).
     is_admin: bool = Column(

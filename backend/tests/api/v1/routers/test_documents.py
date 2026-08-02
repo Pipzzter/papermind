@@ -21,14 +21,20 @@ _UNIQ = iter(range(1, 1_000_000))
 
 
 class _FakeQueue:
-    """Stand-in for the ingestion queue: records enqueues, runs nothing."""
+    """Stand-in for the ingestion queue: records enqueues, runs nothing.
+
+    ``provider`` rides along with the key so a queued job ingests with the same
+    model the uploader picked, long after their request has finished.
+    """
 
     def __init__(self) -> None:
         self.enqueued: list[tuple[int, str | None]] = []
+        self.enqueued_providers: list[str | None] = []
         self.running = True
 
-    async def enqueue(self, document_id: int, api_key=None) -> None:
+    async def enqueue(self, document_id: int, api_key=None, provider=None) -> None:
         self.enqueued.append((document_id, api_key))
+        self.enqueued_providers.append(provider)
 
 
 def _make_pdf_bytes(pages: int = 1) -> bytes:
@@ -591,6 +597,320 @@ async def test_reingest_resets_and_reenqueues_when_completed(
     ).scalar()
     assert count == 0
     assert fake_queue.enqueued == [(doc.id, "fake-gemini-key")]
+
+
+# --- PATCH /documents/{id}: folder + visibility (CONTRACTS C2) --------------
+
+
+async def _make_doc(
+    db_session, subject, owner, *, is_global: bool = False, folder_id: int | None = None
+):
+    """Insert a completed document directly (no upload round-trip needed here)."""
+    from app.models.document import Document, IngestionStatus
+
+    doc = Document(
+        subject_id=subject.id,
+        folder_id=folder_id,
+        filename="doc.pdf",
+        file_path="/tmp/doc.pdf",
+        total_pages=1,
+        page_count=1,
+        owner_id=owner.id,
+        is_global=is_global,
+        status=IngestionStatus.COMPLETED,
+    )
+    db_session.add(doc)
+    await db_session.commit()
+    await db_session.refresh(doc)
+    return doc
+
+
+async def _make_folder(db_session, subject, owner, name="F"):
+    from app.models.folder import Folder
+
+    folder = Folder(subject_id=subject.id, name=name, owner_id=owner.id)
+    db_session.add(folder)
+    await db_session.commit()
+    await db_session.refresh(folder)
+    return folder
+
+
+async def _make_member(db_session, subject, *, join: bool = True):
+    """A second user, optionally an explicit member of ``subject``."""
+    from app.models.subject_member import SubjectMember
+
+    n = next(_UNIQ)
+    other = User(email=f"other{n}@example.com", hashed_password="x")
+    db_session.add(other)
+    await db_session.flush()
+    if join:
+        db_session.add(SubjectMember(subject_id=subject.id, user_id=other.id))
+    await db_session.commit()
+    await db_session.refresh(other)
+    headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+    return other, headers
+
+
+@pytest.mark.asyncio
+async def test_patch_is_global_only_leaves_folder_untouched(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """Sending only ``is_global`` must not disturb the document's filing."""
+    owner, subject, headers = await _make_user_and_subject(
+        db_session, subject_global=True
+    )
+    folder = await _make_folder(db_session, subject, owner)
+    doc = await _make_doc(db_session, subject, owner, folder_id=folder.id)
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"is_global": True}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["is_global"] is True
+    # The regression that matters: folder_id was absent, so it must survive.
+    assert body["folder_id"] == folder.id
+
+
+@pytest.mark.asyncio
+async def test_patch_explicit_null_folder_moves_to_root_and_keeps_visibility(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """``{"folder_id": null}`` means root — the absent-vs-null guard, other way."""
+    owner, subject, headers = await _make_user_and_subject(
+        db_session, subject_global=True
+    )
+    folder = await _make_folder(db_session, subject, owner)
+    doc = await _make_doc(
+        db_session, subject, owner, folder_id=folder.id, is_global=True
+    )
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"folder_id": None}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["folder_id"] is None
+    # is_global was absent from the body, so it must be left alone.
+    assert body["is_global"] is True
+
+
+@pytest.mark.asyncio
+async def test_patch_empty_body_changes_nothing(
+    api_client, db_session, fake_queue, upload_dir
+):
+    owner, subject, headers = await _make_user_and_subject(
+        db_session, subject_global=True
+    )
+    folder = await _make_folder(db_session, subject, owner)
+    doc = await _make_doc(
+        db_session, subject, owner, folder_id=folder.id, is_global=True
+    )
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["folder_id"] == folder.id
+    assert resp.json()["is_global"] is True
+
+
+@pytest.mark.asyncio
+async def test_patch_moves_into_folder_and_rejects_foreign_folder(
+    api_client, db_session, fake_queue, upload_dir
+):
+    owner, subject, headers = await _make_user_and_subject(db_session)
+    folder = await _make_folder(db_session, subject, owner)
+    doc = await _make_doc(db_session, subject, owner)
+
+    moved = await api_client.patch(
+        f"/api/v1/documents/{doc.id}",
+        json={"folder_id": folder.id},
+        headers=headers,
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["folder_id"] == folder.id
+
+    # A folder from a different space is a 400, not a cross-space move.
+    n = next(_UNIQ)
+    other_subject = Subject(name="Other", slug=f"other-{n}", owner_id=owner.id)
+    db_session.add(other_subject)
+    await db_session.commit()
+    await db_session.refresh(other_subject)
+    foreign = await _make_folder(db_session, other_subject, owner, name="Foreign")
+
+    bad = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"folder_id": foreign.id}, headers=headers
+    )
+    assert bad.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_patch_is_global_true_in_private_space_400(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """Unlike upload, PATCH refuses rather than silently coercing (C2)."""
+    owner, subject, headers = await _make_user_and_subject(
+        db_session, subject_global=False
+    )
+    doc = await _make_doc(db_session, subject, owner)
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"is_global": True}, headers=headers
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Visibility only applies in public spaces."
+    # Unchanged in the DB.
+    await db_session.refresh(doc)
+    assert doc.is_global is False
+
+
+@pytest.mark.asyncio
+async def test_patch_is_global_false_in_private_space_allowed(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """Setting the flag to its inert value is a harmless no-op, not a 400."""
+    owner, subject, headers = await _make_user_and_subject(
+        db_session, subject_global=False
+    )
+    doc = await _make_doc(db_session, subject, owner)
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"is_global": False}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["is_global"] is False
+
+
+@pytest.mark.asyncio
+async def test_space_owner_may_flip_a_members_document(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """Curating your own public space is legitimate — space owner is allowed."""
+    owner, subject, owner_headers = await _make_user_and_subject(
+        db_session, subject_global=True
+    )
+    member, _ = await _make_member(db_session, subject)
+    doc = await _make_doc(db_session, subject, member, is_global=True)
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"is_global": False}, headers=owner_headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["is_global"] is False
+
+
+@pytest.mark.asyncio
+async def test_unrelated_member_may_not_flip_visibility_403(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """A member can READ the doc but must not republish someone else's upload."""
+    owner, subject, _ = await _make_user_and_subject(db_session, subject_global=True)
+    doc = await _make_doc(db_session, subject, owner, is_global=False)
+    _, member_headers = await _make_member(db_session, subject)
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"is_global": True}, headers=member_headers
+    )
+    assert resp.status_code == 403
+    await db_session.refresh(doc)
+    assert doc.is_global is False
+
+
+@pytest.mark.asyncio
+async def test_member_may_still_move_a_document_between_folders(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """The 403 above is scoped to visibility — filing keeps its old permission."""
+    owner, subject, _ = await _make_user_and_subject(db_session, subject_global=True)
+    folder = await _make_folder(db_session, subject, owner)
+    doc = await _make_doc(db_session, subject, owner)
+    _, member_headers = await _make_member(db_session, subject)
+
+    resp = await api_client.patch(
+        f"/api/v1/documents/{doc.id}",
+        json={"folder_id": folder.id},
+        headers=member_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["folder_id"] == folder.id
+
+
+@pytest.mark.asyncio
+async def test_flipping_to_members_only_hides_doc_from_non_member(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """End-to-end: the flag actually changes what a public-space visitor sees."""
+    owner, subject, owner_headers = await _make_user_and_subject(
+        db_session, subject_global=True
+    )
+    doc = await _make_doc(db_session, subject, owner, is_global=True)
+
+    n = next(_UNIQ)
+    stranger = User(email=f"visitor{n}@example.com", hashed_password="x")
+    db_session.add(stranger)
+    await db_session.commit()
+    stranger_headers = {"Authorization": f"Bearer {create_access_token(stranger.id)}"}
+
+    # While shared: visible in the listing and its status is readable.
+    listed = await api_client.get(
+        f"/api/v1/subjects/{subject.id}/documents", headers=stranger_headers
+    )
+    assert doc.id in {d["id"] for d in listed.json()["documents"]}
+    assert (
+        await api_client.get(
+            f"/api/v1/documents/{doc.id}/status", headers=stranger_headers
+        )
+    ).status_code == 200
+
+    flip = await api_client.patch(
+        f"/api/v1/documents/{doc.id}", json={"is_global": False}, headers=owner_headers
+    )
+    assert flip.status_code == 200, flip.text
+
+    # Now gone from the listing...
+    listed2 = await api_client.get(
+        f"/api/v1/subjects/{subject.id}/documents", headers=stranger_headers
+    )
+    assert doc.id not in {d["id"] for d in listed2.json()["documents"]}
+
+    # ...and the status endpoint 404s rather than leaking the filename.
+    status_resp = await api_client.get(
+        f"/api/v1/documents/{doc.id}/status", headers=stranger_headers
+    )
+    assert status_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_status_endpoint_404s_for_non_member_on_hidden_doc(
+    api_client, db_session, fake_queue, upload_dir
+):
+    """Leak (c): /status carried filename + page count under the loose guard."""
+    owner, subject, _ = await _make_user_and_subject(db_session, subject_global=True)
+    hidden = await _make_doc(db_session, subject, owner, is_global=False)
+
+    n = next(_UNIQ)
+    stranger = User(email=f"peeker{n}@example.com", hashed_password="x")
+    db_session.add(stranger)
+    await db_session.commit()
+    stranger_headers = {"Authorization": f"Bearer {create_access_token(stranger.id)}"}
+
+    resp = await api_client.get(
+        f"/api/v1/documents/{hidden.id}/status", headers=stranger_headers
+    )
+    assert resp.status_code == 404
+    assert "doc.pdf" not in resp.text
+
+    # A member of the same space still gets 200 — the guard is not a blanket lock.
+    _, member_headers = await _make_member(db_session, subject)
+    ok = await api_client.get(
+        f"/api/v1/documents/{hidden.id}/status", headers=member_headers
+    )
+    assert ok.status_code == 200
 
 
 @pytest.mark.asyncio

@@ -1,8 +1,11 @@
-"""Grade quiz answers: MCQ locally (pure), short-answer via Gemini.
+"""Grade quiz answers: MCQ locally (pure), short-answer via an LLM.
 
 MCQ grading is a pure, exact (case/space-insensitive) comparison so it needs no
-LLM and is unit-testable. Short-answer grading sends a rubric prompt to Gemini
-and maps its verdict to correct / partial / incorrect plus a one-line feedback.
+LLM and is unit-testable. Short-answer grading sends a rubric prompt to whichever
+provider the caller resolved and maps its verdict to correct / partial /
+incorrect plus a one-line feedback. The client is passed in — grading is one step
+inside attempt submission, which already knows the user's provider, so it never
+re-resolves one.
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from dataclasses import dataclass
 
 from app.models.study import QuestionType
 from app.schemas.study import LLMShortAnswerGrade
-from app.services.agents.llm_client import GeminiClient
+from app.services.agents.providers import BaseLLMClient
 
 
 @dataclass(frozen=True)
@@ -40,7 +43,7 @@ def grade_mcq(given_answer: str | None, correct_answer: str) -> GradeResult:
 def build_short_answer_prompt(
     *, question: str, reference_answer: str, student_answer: str
 ) -> str:
-    """Rubric prompt asking Gemini to grade a free-text answer."""
+    """Rubric prompt asking the model to grade a free-text answer."""
     return (
         "You are grading a student's short answer. Compare it to the reference "
         "answer and decide if it is correct, partially correct, or incorrect. "
@@ -54,13 +57,13 @@ def build_short_answer_prompt(
 
 
 async def grade_short_answer(
-    client: GeminiClient,
+    client: BaseLLMClient,
     *,
     question: str,
     reference_answer: str,
     student_answer: str | None,
 ) -> GradeResult:
-    """Grade a short answer with Gemini; ``partial`` counts as NOT fully correct.
+    """Grade a short answer with the LLM; ``partial`` is NOT fully correct.
 
     Any LLM/parse failure degrades gracefully to incorrect with a generic note
     (never raises), so one bad grade can't sink the whole attempt submission.

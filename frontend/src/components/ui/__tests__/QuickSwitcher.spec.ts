@@ -26,9 +26,8 @@ const router: Router = createRouter({
     { path: '/library', component: noop },
     { path: '/chat', component: noop },
     { path: '/chat/:owner/:subjectSlug', component: noop },
-    { path: '/study', component: noop },
     { path: '/space/:owner/:subjectSlug', component: noop },
-    { path: '/profile', component: noop },
+    { path: '/settings', component: noop },
     { path: '/u/:username', component: noop },
     { path: '/:pathMatch(.*)*', component: noop },
   ],
@@ -131,7 +130,7 @@ describe('QuickSwitcher (PRODUCT §4.15)', () => {
     expect(options).toHaveLength(1)
     expect(options[0]!.text()).toContain('Physics')
     // The page items are filtered out.
-    expect(wrapper.text()).not.toContain('Library')
+    expect(wrapper.text()).not.toContain('Discover')
     wrapper.unmount()
   })
 

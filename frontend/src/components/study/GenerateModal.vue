@@ -9,44 +9,74 @@
  * body-scroll lock, and focus restore for free. While `submitting`, the dialog
  * is persistent (Esc/backdrop/✕/Cancel are all disabled) so the create can't be
  * dismissed mid-flight.
+ *
+ * The provider choice lives HERE rather than in each tab: all three artifact
+ * types share this shell, so one picker covers guides, quizzes and decks and the
+ * chosen model rides out on the submit payload (null = account default).
  */
 import { ref, watch } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import ScopePicker from '@/components/study/ScopePicker.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import type { StudyScope } from '@/types'
+import ProviderPicker from '@/components/ui/ProviderPicker.vue'
+import type { AiProvider, StudyScope } from '@/types'
 
-const props = defineProps<{
-  open: boolean
-  title: string
-  subjectId: number
-  nameLabel: string
-  namePlaceholder: string
-  submitting?: boolean
-  error?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    title: string
+    subjectId: number
+    nameLabel: string
+    namePlaceholder: string
+    submitting?: boolean
+    error?: string
+    /**
+     * The material open in the workbench — seeds the scope to that document so
+     * "generate" from an open PDF means "study this doc" (06-space-workbench §4).
+     */
+    defaultDocumentId?: number | null
+    /** Folder open in the workbench — seeds the scope to that folder instead. */
+    defaultFolderId?: number | null
+  }>(),
+  { defaultDocumentId: null, defaultFolderId: null },
+)
 
 const emit = defineEmits<{
   close: []
-  submit: [payload: { scope: StudyScope; name: string }]
+  submit: [payload: { scope: StudyScope; name: string; provider: AiProvider | null }]
 }>()
 
+/** Fresh scope for an opening dialog — seeded with the open material, if any. */
+function initialScope(): StudyScope {
+  const next: StudyScope = { subject_id: props.subjectId }
+  if (props.defaultDocumentId != null) next.document_id = props.defaultDocumentId
+  else if (props.defaultFolderId != null) next.folder_id = props.defaultFolderId
+  return next
+}
+
 const name = ref('')
-const scope = ref<StudyScope>({ subject_id: props.subjectId })
+const scope = ref<StudyScope>(initialScope())
+/** Per-generation provider override; null = use the account default. */
+const provider = ref<AiProvider | null>(null)
 
 watch(
   () => props.open,
   (open) => {
     if (open) {
       name.value = ''
-      scope.value = { subject_id: props.subjectId }
+      scope.value = initialScope()
+      provider.value = null
     }
   },
 )
 
 function submit() {
   if (props.submitting) return
-  emit('submit', { scope: scope.value, name: name.value.trim() })
+  emit('submit', {
+    scope: scope.value,
+    name: name.value.trim(),
+    provider: provider.value,
+  })
 }
 
 function close() {
@@ -78,7 +108,15 @@ function close() {
         />
       </div>
 
-      <ScopePicker :subject-id="subjectId" v-model:scope="scope" />
+      <ScopePicker
+        :subject-id="subjectId"
+        :default-document-id="defaultDocumentId"
+        :default-folder-id="defaultFolderId"
+        v-model:scope="scope"
+      />
+
+      <!-- Renders nothing unless the account has 2+ providers. -->
+      <ProviderPicker v-model="provider" label="Generate with" :disabled="submitting" />
 
       <slot name="options" />
 

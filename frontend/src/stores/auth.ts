@@ -10,7 +10,8 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi, usersApi } from '@/api/services'
 import { getToken, setToken, clearToken, ApiError } from '@/api/client'
-import type { User } from '@/types'
+import { isAiProvider } from '@/utils/aiProviders'
+import type { AiProvider, User } from '@/types'
 
 /**
  * Decode a JWT's `exp` (seconds since epoch) without verifying the signature —
@@ -48,7 +49,36 @@ export const useAuthStore = defineStore('auth', () => {
   const sessionUnreachable = ref(false)
 
   const isAuthenticated = computed(() => !!token.value)
+
+  // --- v4: multi-provider AI keys ------------------------------------------
+  // All of these are DERIVED from `user`; nothing here writes optimistically —
+  // every mutation goes save -> fetchMe() -> flags follow (the same pattern the
+  // username/profile edits use), so the UI can never claim a key exists that
+  // the server didn't accept.
   const hasGeminiKey = computed(() => user.value?.has_gemini_key ?? false)
+  const hasOpenAiKey = computed(() => user.value?.has_openai_key ?? false)
+  /** True when at least one provider key is stored (gates every AI surface). */
+  const hasAnyAiKey = computed(() => hasGeminiKey.value || hasOpenAiKey.value)
+  /** The account-wide default provider; null until the user stores a key. */
+  const aiProvider = computed<AiProvider | null>(() => {
+    const p = user.value?.ai_provider
+    return isAiProvider(p) ? p : null
+  })
+  /**
+   * Providers the user can actually pick from, narrowed to the ones this build
+   * knows how to render. Falls back to deriving the list from the per-provider
+   * key flags when the server omits `available_providers` (older backend), so
+   * the picker never disappears just because a field is missing.
+   */
+  const availableProviders = computed<AiProvider[]>(() => {
+    const raw = user.value?.available_providers
+    if (Array.isArray(raw) && raw.length > 0) return raw.filter(isAiProvider)
+    const derived: AiProvider[] = []
+    if (hasGeminiKey.value) derived.push('gemini')
+    if (hasOpenAiKey.value) derived.push('openai')
+    return derived
+  })
+
   /** Whether the signed-in user is an administrator (gates global publish, etc.). */
   const isAdmin = computed(() => user.value?.is_admin ?? false)
 
@@ -68,6 +98,16 @@ export const useAuthStore = defineStore('auth', () => {
   async function fetchMe(): Promise<void> {
     user.value = await usersApi.me()
     sessionUnreachable.value = false
+  }
+
+  /**
+   * Change the account-wide default AI provider, then reload the profile so
+   * `aiProvider` / `availableProviders` reflect what the server actually
+   * stored. Errors propagate for the caller to surface.
+   */
+  async function setAiProvider(provider: AiProvider): Promise<void> {
+    await usersApi.setAiProvider(provider)
+    await fetchMe()
   }
 
   async function login(email: string, password: string): Promise<void> {
@@ -144,6 +184,11 @@ export const useAuthStore = defineStore('auth', () => {
     sessionUnreachable,
     isAuthenticated,
     hasGeminiKey,
+    hasOpenAiKey,
+    hasAnyAiKey,
+    aiProvider,
+    availableProviders,
+    setAiProvider,
     isAdmin,
     login,
     loginWithGoogle,

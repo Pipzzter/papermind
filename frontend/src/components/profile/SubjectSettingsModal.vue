@@ -99,7 +99,7 @@ async function onSave() {
         <input v-model="isGlobal" type="checkbox" class="sr-only" :disabled="saving" />
         <span
           class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
-          :class="isGlobal ? 'border-accent bg-accent text-[#fff8f0]' : 'border-line bg-surface'"
+          :class="isGlobal ? 'border-accent bg-accent text-on-accent' : 'border-line bg-surface'"
         >
           <AppIcon v-if="isGlobal" name="check" class="h-3.5 w-3.5" />
         </span>
@@ -109,7 +109,7 @@ async function onSave() {
             Public to everyone
           </span>
           <span class="mt-0.5 block text-xs text-ink-muted">
-            When on, this space is discoverable by all users in the community library.
+            When on, this space is discoverable by everyone in Discover.
           </span>
         </span>
       </label>

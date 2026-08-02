@@ -46,6 +46,68 @@ function mountSidebar() {
   return mount(ConversationSidebar, { global: { plugins: [pinia] } })
 }
 
+describe('ConversationSidebar — per-conversation scope chip (v5 · #10)', () => {
+  const scoped = (scope: ConversationSummary['scope']): ConversationSummary => ({
+    ...conv(9, new Date().toISOString()),
+    scope,
+  })
+
+  it('shows the SERVER-built label, with no extra fetch', () => {
+    seed([
+      scoped({
+        kind: 'page',
+        folder_id: null,
+        document_id: 11,
+        page_number: 6,
+        label: 'atlas.pdf · p.7',
+      }),
+    ])
+    // The label arrives already 1-based from the server; the client re-derives
+    // nothing, which is how this chip can never disagree with the composer's.
+    expect(mountSidebar().get('[data-testid="conversation-scope-chip"]').text()).toContain(
+      'atlas.pdf · p.7',
+    )
+  })
+
+  it('labels a folder-scoped chat with the folder name', () => {
+    seed([
+      scoped({
+        kind: 'folder',
+        folder_id: 3,
+        document_id: null,
+        page_number: null,
+        label: 'Week 1',
+      }),
+    ])
+    expect(mountSidebar().get('[data-testid="conversation-scope-chip"]').text()).toContain(
+      'Week 1',
+    )
+  })
+
+  it('shows no chip for whole-space chats — including ones degraded by a delete', () => {
+    // A conversation whose folder/document was deleted comes back as
+    // kind:'subject' / "Whole space". Rendered as-is: no chip, exactly like a
+    // chat that was never narrowed. No broken chip, and no special case.
+    seed([
+      scoped({
+        kind: 'subject',
+        folder_id: null,
+        document_id: null,
+        page_number: null,
+        label: 'Whole space',
+      }),
+    ])
+    expect(mountSidebar().find('[data-testid="conversation-scope-chip"]').exists()).toBe(false)
+  })
+
+  it('survives a payload with no scope field at all', () => {
+    seed([conv(9, new Date().toISOString())])
+    const wrapper = mountSidebar()
+    expect(wrapper.find('[data-testid="conversation-scope-chip"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Chat 9')
+  })
+})
+
 describe('ConversationSidebar', () => {
   it('renders recency group headers and the space-name subtitle', () => {
     const today = new Date().toISOString()

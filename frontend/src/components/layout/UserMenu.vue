@@ -2,8 +2,21 @@
 /**
  * UserMenu — the top-right account avatar + dropdown (CONTRACTS C7). Extracted
  * from AppHeader so the same menu can be reused in other shells (Session 4's
- * chat header). Shows the UserAvatar primitive as the trigger; the dropdown
- * lists the profile link and log-out.
+ * chat header). Shows the UserAvatar primitive as the trigger.
+ *
+ * Ordering (v5, report #6). It used to read Home · Your public profile ·
+ * Profile settings · Log out, and users clicking "Your public profile" were
+ * surprised to land on the stranger-facing page. The two *mine* destinations
+ * are now adjacent at the top, and the preview sits below a divider:
+ *
+ *   My home           -> /
+ *   Profile settings  -> { name: 'settings' }
+ *   ─────────────────
+ *   View as public    -> /u/:username     (globe: "how others see me")
+ *   Log out
+ *
+ * The label + the globe + the divider all say the same thing: item 3 is a
+ * preview of someone else's view, not your account.
  *
  * Interaction: opens on click, closes on outside click (window), on Escape
  * (returning focus to the trigger), and after choosing an item. On open, focus
@@ -14,6 +27,7 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { providerLabel } from '@/utils/aiProviders'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -23,6 +37,18 @@ const buttonRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
 
 const userLabel = computed(() => auth.user?.full_name || auth.user?.email || '')
+
+/**
+ * Key status for the dropdown. Names the active provider when exactly one key is
+ * set (so the user can tell at a glance *which* model is answering), and stays
+ * generic once both are stored — the per-request picker decides from there.
+ */
+const aiKeyLabel = computed(() => {
+  const available = auth.availableProviders
+  if (available.length === 0) return 'No AI key'
+  if (available.length === 1) return `${providerLabel(available[0])} key set`
+  return 'AI keys set'
+})
 
 async function openMenu() {
   menuOpen.value = true
@@ -94,35 +120,49 @@ function logout() {
           </div>
           <div
             class="mt-1.5 inline-flex items-center gap-1 text-[0.7rem]"
-            :class="auth.hasGeminiKey ? 'text-success' : 'text-ink-muted'"
+            :class="auth.hasAnyAiKey ? 'text-success' : 'text-ink-muted'"
           >
-            <AppIcon :name="auth.hasGeminiKey ? 'check' : 'alert'" class="h-3 w-3" />
-            {{ auth.hasGeminiKey ? 'Gemini key set' : 'No Gemini key' }}
+            <AppIcon :name="auth.hasAnyAiKey ? 'check' : 'alert'" class="h-3 w-3" />
+            {{ aiKeyLabel }}
           </div>
         </div>
 
+        <!-- 1-2: the two destinations that are actually *yours*. -->
         <RouterLink
-          v-if="auth.user?.username"
-          :to="`/u/${auth.user.username}`"
+          to="/"
           class="mt-1 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink"
           role="menuitem"
           @click="closeMenu()"
         >
-          <AppIcon name="user" class="h-4 w-4 text-ink-muted" />
-          Your profile
+          <AppIcon name="home" class="h-4 w-4 text-ink-muted" />
+          My home
         </RouterLink>
         <RouterLink
-          to="/profile"
+          :to="{ name: 'settings' }"
           class="mt-1 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink"
           role="menuitem"
           @click="closeMenu()"
         >
           <AppIcon name="settings" class="h-4 w-4 text-ink-muted" />
-          Account &amp; settings
+          Profile settings
+        </RouterLink>
+
+        <!-- 3-4: below the line — a preview of someone else's view, and out. -->
+        <div class="my-1.5 border-t border-line" role="separator" />
+
+        <RouterLink
+          v-if="auth.user?.username"
+          :to="`/u/${auth.user.username}`"
+          class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink"
+          role="menuitem"
+          @click="closeMenu()"
+        >
+          <AppIcon name="globe" class="h-4 w-4 text-ink-muted" />
+          View as public
         </RouterLink>
         <button
           type="button"
-          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-soft transition-colors hover:bg-danger/10 hover:text-danger"
+          class="mt-1 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-soft transition-colors hover:bg-danger/10 hover:text-danger"
           role="menuitem"
           @click="logout"
         >

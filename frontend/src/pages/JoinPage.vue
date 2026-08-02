@@ -19,6 +19,7 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { RouteLocationRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { invitesApi } from '@/api/services'
 import { ApiError } from '@/api/client'
@@ -97,10 +98,13 @@ const invalidMessage = computed(() => {
   }
 })
 
-function spaceTarget(res: InviteAcceptResponse): string {
-  // Owner-scoped Space URL (D8). Fall back to the library if the owner has no
-  // handle (owner_username null) so we never build a broken `/space//slug`.
-  return res.owner_username ? `/space/${res.owner_username}/${res.slug}` : '/library'
+function spaceTarget(res: InviteAcceptResponse): RouteLocationRaw {
+  // Owner-scoped Space URL (D8). When the owner has no handle
+  // (owner_username null) we cannot build a `/space/:owner/:slug` URL at all, so
+  // fall back to Home — NOT Discover, which queries with `exclude_mine` and so
+  // would hide the very space the user just joined, leaving them staring at a
+  // list that does not contain it.
+  return res.owner_username ? `/space/${res.owner_username}/${res.slug}` : { name: 'home' }
 }
 
 /** Join (or, for an existing member, just open) the space. Accept is idempotent. */

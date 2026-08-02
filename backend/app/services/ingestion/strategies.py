@@ -1,7 +1,7 @@
 """
 Per-format ingestion strategies (Session 3 multi-format support — DECISIONS D7)
 ================================================================================
-The PDF path is unchanged (PyMuPDF render -> Gemini vision per page). Two new
+The PDF path is unchanged (PyMuPDF render -> vision model per page). Two new
 formats plug into the already-parameterized ``IngestionPipeline(renderer=,
 chunker=)`` WITHOUT touching its page loop:
 
@@ -35,7 +35,7 @@ from app.services.ingestion.vision_chunker import (
 #: split further. Keeps chunks small enough to embed well without shredding prose.
 DEFAULT_MAX_CHUNK_CHARS = 2000
 
-#: Uploaded-image extension -> MIME type handed to Gemini vision.
+#: Uploaded-image extension -> MIME type handed to the vision model.
 _IMAGE_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -162,7 +162,7 @@ def _chunk_markdown(text: str, max_chars: int) -> list[ChunkData]:
 
 
 class TextChunker:
-    """Splits a text/markdown document into embeddable chunks (no Gemini call).
+    """Splits a text/markdown document into embeddable chunks (no LLM call).
 
     Duck-types ``VisionChunker.extract_chunks(data, page_number)`` so it drops
     into ``IngestionPipeline(chunker=)``. ``data`` is the raw file bytes (from
@@ -189,34 +189,45 @@ def build_pipeline_for(
     file_type: str,
     *,
     api_key: Optional[str] = None,
+    provider: Optional[str] = None,
     concurrency: int = 4,
     embedder=None,
     file_path: Optional[str] = None,
 ) -> IngestionPipeline:
     """Return an ``IngestionPipeline`` wired for ``file_type`` (DECISIONS D7).
 
-    - ``pdf``            -> default pipeline (PyMuPDF render + Gemini vision).
+    - ``pdf``            -> default pipeline (PyMuPDF render + vision model).
     - ``image``          -> raw bytes + ``VisionChunker`` at the image's MIME.
     - ``text``/``markdown`` -> raw bytes + ``TextChunker`` (no vision).
 
-    ``file_path`` is used to derive an image's MIME type from its extension.
+    ``provider``/``api_key`` are the uploader's LLM credentials and only matter
+    for the two vision paths — the text path makes no model call, and embeddings
+    are server-keyed everywhere. ``file_path`` is used to derive an image's MIME
+    type from its extension.
     """
     if file_type == FileType.PDF:
         return IngestionPipeline(
-            api_key=api_key, concurrency=concurrency, embedder=embedder
+            api_key=api_key,
+            provider=provider,
+            concurrency=concurrency,
+            embedder=embedder,
         )
     if file_type == FileType.IMAGE:
         mime = image_mime_for_path(file_path) if file_path else "image/png"
         return IngestionPipeline(
             api_key=api_key,
+            provider=provider,
             concurrency=concurrency,
             renderer=RawFileRenderer(),
-            chunker=VisionChunker(api_key=api_key, mime_type=mime),
+            chunker=VisionChunker(
+                provider=provider, api_key=api_key, mime_type=mime
+            ),
             embedder=embedder,
         )
     if file_type in (FileType.TEXT, FileType.MARKDOWN):
         return IngestionPipeline(
             api_key=api_key,
+            provider=provider,
             concurrency=concurrency,
             renderer=RawFileRenderer(),
             chunker=TextChunker(file_type),

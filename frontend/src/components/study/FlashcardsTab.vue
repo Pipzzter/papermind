@@ -13,9 +13,18 @@ import StatusBadge from '@/components/study/StatusBadge.vue'
 import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { useToast } from '@/composables/useToast'
-import type { StudyScope } from '@/types'
+import type { AiProvider, StudyScope } from '@/types'
 
-const props = defineProps<{ subjectId: number }>()
+const props = withDefaults(
+  defineProps<{
+    subjectId: number
+    /** Material open in the workbench — seeds the generate modal's scope. */
+    defaultDocumentId?: number | null
+    /** Folder open in the workbench — seeds the modal's scope when no doc is. */
+    defaultFolderId?: number | null
+  }>(),
+  { defaultDocumentId: null, defaultFolderId: null },
+)
 const study = useStudyStore()
 
 const openDeck = ref<{ id: number; name: string } | null>(null)
@@ -29,7 +38,11 @@ const deleting = ref(false)
 
 const decks = computed(() => study.studyFor(props.subjectId).decks)
 
-async function onGenerate(payload: { scope: StudyScope; name: string }) {
+async function onGenerate(payload: {
+  scope: StudyScope
+  name: string
+  provider: AiProvider | null
+}) {
   submitting.value = true
   modalError.value = ''
   try {
@@ -37,6 +50,7 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
       ...payload.scope,
       name: payload.name || undefined,
       max_cards: maxCards.value,
+      provider: payload.provider,
     })
     showModal.value = false
   } catch (e) {
@@ -156,6 +170,8 @@ async function closeReview() {
       :open="showModal"
       title="Generate flashcard deck"
       :subject-id="subjectId"
+      :default-document-id="defaultDocumentId"
+      :default-folder-id="defaultFolderId"
       name-label="Deck name"
       name-placeholder="e.g. Key terms"
       :submitting="submitting"

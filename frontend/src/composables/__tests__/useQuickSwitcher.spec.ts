@@ -40,13 +40,20 @@ function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): Con
 describe('buildPageItems', () => {
   it('always includes the core nav pages', () => {
     const ids = buildPageItems(null).map((i) => i.to)
-    expect(ids).toEqual(['/', '/library', '/chat', '/study', '/profile'])
+    expect(ids).toEqual(['/', '/library', '/chat', '/settings'])
   })
-  it('adds "Your profile" only when a handle is present', () => {
+  it('labels /library "Discover" and has no standalone Study page', () => {
+    const items = buildPageItems(null)
+    expect(items.find((i) => i.to === '/library')?.label).toBe('Discover')
+    expect(items.some((i) => i.to === '/study')).toBe(false)
+  })
+  it('adds "View as public" only when a handle is present', () => {
     expect(buildPageItems(null).some((i) => i.id === 'page-profile')).toBe(false)
     const withHandle = buildPageItems('ada')
     const profile = withHandle.find((i) => i.id === 'page-profile')
     expect(profile?.to).toBe('/u/ada')
+    // Same phrase as the user menu, the identity card and settings (v5 #2/#6).
+    expect(profile?.label).toBe('View as public')
   })
 })
 

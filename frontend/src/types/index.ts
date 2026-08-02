@@ -1,3 +1,21 @@
+// ===========================================================================
+// --- v4: multi-provider AI (Gemini + OpenAI) ---
+// The app is bring-your-own-key. A user may store a Gemini key, an OpenAI key,
+// or both, and pick which one runs each AI step (chat, page chat, study
+// generation, ingestion). See usersApi.setAiKey / setAiProvider.
+// ===========================================================================
+/** An AI provider the user can bring their own API key for. */
+export type AiProvider = 'gemini' | 'openai'
+
+/**
+ * Per-request provider override, accepted by every AI-backed request body
+ * (chat, page chat, study guide/quiz/deck creation, document upload).
+ * `null`/omitted means "use the account default" (`User.ai_provider`).
+ */
+export interface ProviderOverride {
+  provider?: AiProvider | null
+}
+
 export interface User {
   id: number
   email: string
@@ -19,6 +37,20 @@ export interface User {
   /** Normalized GitHub profile URL `https://github.com/<handle>` (v3 S2); null when unset. */
   github_url: string | null
   has_gemini_key: boolean
+  /** Whether an OpenAI API key is stored for this user (v4 multi-provider). */
+  has_openai_key: boolean
+  /**
+   * The EFFECTIVE default provider used when a request sends no override. Null
+   * when the user has no key at all yet.
+   */
+  ai_provider: AiProvider | null
+  /**
+   * Providers the user actually has a usable key for, e.g. `["openai","gemini"]`.
+   * The UI only offers a choice when this has 2+ entries. Typed as `string[]`
+   * (the server's list is open-ended); narrow with the auth store's
+   * `availableProviders` computed.
+   */
+  available_providers: string[]
   /** Whether this user is an administrator (may publish globally, delete any subject). */
   is_admin: boolean
 }
@@ -41,6 +73,19 @@ export interface Subject {
   slug: string
   description: string | null
   created_at: string
+  /**
+   * v4 (ORCHESTRATOR C3) — when anything last happened in this space, derived
+   * server-side as `max(created_at, last activity event, last document upload)`.
+   * Drives the `recent` / `active` sorts and the "updated {relative}" line on
+   * SpaceRow. Always present (falls back to `created_at` for an empty space).
+   */
+  last_activity_at: string
+  /**
+   * v4 (ORCHESTRATOR C3) — when the CALLER joined this space (their
+   * `subject_members.created_at`). Null when the caller owns the space or is not
+   * a member (e.g. a discovery row). Drives the `joined` sort + "Joined {when}".
+   */
+  joined_at: string | null
   document_count: number
   is_global: boolean
   is_owner: boolean
@@ -64,10 +109,61 @@ export interface Subject {
    * subject. Present on entries from GET /subjects/public; optional elsewhere.
    */
   is_subscribed?: boolean
+  /**
+   * v4 (ORCHESTRATOR C3) — avatar-stack preview: the owner first, then up to 5
+   * members. Always a list (possibly empty); never carries an email (D5).
+   */
+  members: UserRef[]
+  /**
+   * v4 (ORCHESTRATOR C3) — the caller's relationship to this space, derived
+   * server-side. `'owner'` when they own it, `'member'` when they have a
+   * membership row, `'none'` for a space they only discovered.
+   */
+  relation: 'owner' | 'member' | 'none'
 }
 
 export interface SubjectListResponse {
   subjects: Subject[]
+}
+
+// --- v4: space list / discovery query params (ORCHESTRATOR C4) -------------
+/** Sort keys accepted by `GET /subjects/` (the caller's own spaces). */
+export type MySpaceSort = 'recent' | 'joined' | 'name' | 'newest'
+/** Sort keys accepted by `GET /subjects/public` (the discovery catalogue). */
+export type DiscoverSort = 'newest' | 'active' | 'members' | 'documents' | 'name'
+
+/**
+ * Query params for `GET /subjects/` — spaces the caller owns OR is a member of.
+ * Every field is optional; omitting all of them reproduces the legacy call
+ * (`sort=recent`, all facets `all`).
+ */
+export interface MySpacesQuery {
+  q?: string
+  sort?: MySpaceSort
+  visibility?: 'all' | 'public' | 'private'
+  relation?: 'all' | 'owner' | 'member'
+}
+
+/**
+ * Query params for `GET /subjects/public` — the Discover catalogue. Defaults
+ * server-side: `sort=newest`, `limit=30`, `offset=0`, `exclude_mine=true`.
+ */
+export interface DiscoverQuery {
+  q?: string
+  sort?: DiscoverSort
+  limit?: number
+  offset?: number
+  exclude_mine?: boolean
+}
+
+/**
+ * `GET /subjects/public` response — paginated, so it carries the pre-limit
+ * `total` and a `has_more` flag for the "Load more" control.
+ */
+export interface PublicSubjectListResponse {
+  subjects: Subject[]
+  total: number
+  has_more: boolean
 }
 
 export interface CreateSubjectRequest {
@@ -178,7 +274,7 @@ export interface SourceReference {
   chunk_id: number
 }
 
-export interface ChatRequest {
+export interface ChatRequest extends ProviderOverride {
   message: string
   subject_id: number
   /**
@@ -187,10 +283,16 @@ export interface ChatRequest {
    * searched.
    */
   folder_id?: number | null
+  /**
+   * v5 (CONTRACTS C4) — optional single document to scope retrieval to. Mutually
+   * exclusive with `folder_id`: sending both is a 422. Build the body with
+   * `chatApi.streamMessage(request, signal, scope)` rather than by hand.
+   */
+  document_id?: number | null
   conversation_id?: number | null
 }
 
-export interface PageChatRequest {
+export interface PageChatRequest extends ProviderOverride {
   message: string
   document_id: number
   page_number: number
@@ -211,11 +313,44 @@ export interface MessageInfo {
   created_at: string
 }
 
+// --- v5: chat scope (CONTRACTS C4/C5) --------------------------------------
+/**
+ * What a chat turn is allowed to look at. Four UI scopes over two endpoints:
+ * `subject`/`folder`/`document` all POST /chat/ (retrieval-augmented), while
+ * `page` POSTs /chat/page (the vision agent). See chatApi.streamMessage.
+ */
+export type ChatScopeKind = 'subject' | 'folder' | 'document' | 'page'
+
+export interface ChatScope {
+  kind: ChatScopeKind
+  folder_id: number | null
+  document_id: number | null
+  page_number: number | null
+  /** Human label for the scope chip. Server-built on conversations; client-built on a fresh pick. */
+  label: string
+}
+
+/** The default, and what every conversation degrades to when its target is gone. */
+export const WHOLE_SPACE_SCOPE: ChatScope = Object.freeze({
+  kind: 'subject',
+  folder_id: null,
+  document_id: null,
+  page_number: null,
+  label: 'Whole space',
+})
+
 export interface ConversationInfo {
   id: number
   subject_id: number
   title: string | null
   created_at: string
+  /**
+   * v5 — the scope the last turn used, persisted server-side so reopening a
+   * conversation restores its chip. Optional on the TS side on purpose: a server
+   * that predates the field (or a cached response) must not break rendering —
+   * fall back to `WHOLE_SPACE_SCOPE`.
+   */
+  scope?: ChatScope | null
 }
 
 export interface ConversationDetail {
@@ -238,6 +373,12 @@ export interface ConversationSummary {
   title: string | null
   created_at: string
   updated_at: string
+  /**
+   * v5 — same persisted scope as ConversationInfo, so the sidebar can render a
+   * scope chip without a second fetch. Optional/nullable defensively; fall back
+   * to `WHOLE_SPACE_SCOPE`.
+   */
+  scope?: ChatScope | null
 }
 
 // ===========================================================================
@@ -278,7 +419,7 @@ export interface StudyGuideListResponse {
   guides: StudyGuideSummary[]
 }
 
-export interface CreateGuideRequest extends StudyScope {
+export interface CreateGuideRequest extends StudyScope, ProviderOverride {
   title?: string
 }
 
@@ -303,7 +444,7 @@ export interface QuizListResponse {
   quizzes: QuizSummary[]
 }
 
-export interface CreateQuizRequest extends StudyScope {
+export interface CreateQuizRequest extends StudyScope, ProviderOverride {
   title?: string
   num_questions: number
   question_mix: QuestionMix
@@ -383,9 +524,25 @@ export interface DeckListResponse {
   decks: DeckSummary[]
 }
 
-export interface CreateDeckRequest extends StudyScope {
+export interface CreateDeckRequest extends StudyScope, ProviderOverride {
   name?: string
   max_cards: number
+}
+
+// --- Combined overview ---
+/**
+ * `GET /study/overview` — the three Learn lists in one request, so opening a
+ * Space pays for one auth + access check instead of three.
+ *
+ * The element schemas are byte-identical to the three list endpoints
+ * (ORCHESTRATOR C6), which is what lets the store commit them into exactly the
+ * same fields and fall back to `listGuides`/`listQuizzes`/`listDecks` on a
+ * deployment that predates this endpoint.
+ */
+export interface StudyOverviewResponse {
+  guides: StudyGuideSummary[]
+  quizzes: QuizSummary[]
+  decks: DeckSummary[]
 }
 
 export interface Flashcard {
@@ -528,6 +685,10 @@ export interface ActivityEventInfo {
  * Member avatar-stack data (GET /subjects/{id}/members/summary): `members`
  * lists the owner first then up to 11 members; `count` is the total people
  * with access so the UI can render "+N".
+ *
+ * No client wrapper calls this today — refactor v4 moved every avatar stack onto
+ * the embedded `Subject.members`. The shape is kept as the mirror of a live,
+ * tested backend route.
  */
 export interface MemberSummary {
   count: number

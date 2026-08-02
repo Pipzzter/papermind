@@ -15,8 +15,9 @@ and a blank line. The event sequence for a successful turn is:
 If generation fails *after* streaming has begun, a terminal
 ``event: error`` — ``{"detail": "<message>"}`` is emitted instead of
 ``sources``/``done``. Failures that occur *before* the first byte (missing
-subject access, no Gemini key, unknown/again-not-owned conversation, bad page
-number) are raised as ordinary HTTP errors (404/403/422) with a JSON body — the
+subject access, no AI key at all (403), a requested provider the caller has no
+key for (422), unknown/not-owned conversation, bad page number) are raised as
+ordinary HTTP errors (404/403/422) with a JSON body — the
 stream never opens in that case, because the router primes the generator up to
 the ``meta`` event before returning ``StreamingResponse``.
 
@@ -26,7 +27,7 @@ are set so reverse proxies (nginx) don't withhold chunks.
 
 import json
 import logging
-from typing import AsyncIterator
+from typing import AsyncIterator, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
@@ -37,22 +38,27 @@ from app.api.deps import CurrentUser
 from app.core.ratelimit import CHAT_RATE_LIMIT, limiter
 from app.db.session import get_session
 from app.models.conversation import Conversation
+from app.models.document import Document
+from app.models.folder import Folder
 from app.models.message import Message
 from app.models.subject import Subject
+from app.models.subject_member import SubjectMember
 from app.schemas.chat import (
     ChatRequest,
     ConversationDetailResponse,
     ConversationResponse,
+    ConversationScope,
     ConversationSummary,
     ConversationUpdate,
     MessageResponse,
     PageChatRequest,
+    whole_space_scope,
 )
 from app.services.access import (
-    require_document_access,
+    require_document_fetch_access,
     require_folder_in_subject,
     require_subject_access,
-    require_user_gemini_key,
+    require_user_ai_client,
 )
 from app.services.agents.rag_chat.agent import RagChatAgent
 from app.services.agents.rag_chat.page_agent import PageChatAgent
@@ -85,6 +91,162 @@ def _event_to_sse(ev: dict) -> str:
     if name == "done":
         return _sse("done", {})
     return _sse(name, ev.get("data", {}))
+
+
+async def _require_document_in_subject(
+    session: AsyncSession, *, document_id: int, subject_id: int
+) -> Document:
+    """Load a document and require it belong to ``subject_id``.
+
+    404 if it does not exist, 400 if it lives in another space — the same codes
+    ``study.py::_validate_scope`` returns for the identical check, so the two
+    scope surfaces stay indistinguishable to the frontend.
+
+    This is a *coherence* check, not the permission check: subject access is
+    already enforced by the caller, and per-document visibility is applied later
+    by intersecting with ``visible_document_ids`` in the agent.
+    """
+    document = (
+        await session.execute(select(Document).where(Document.id == document_id))
+    ).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if document.subject_id != subject_id:
+        raise HTTPException(
+            status_code=400, detail="Document does not belong to this space"
+        )
+    return document
+
+
+async def _resolve_scopes(
+    session: AsyncSession,
+    conversations: Sequence[Conversation],
+    user,
+) -> dict[int, ConversationScope]:
+    """Resolve a display scope per conversation in a FIXED number of queries.
+
+    This powers the global sidebar (``GET /chat/conversations``), which is
+    exactly where an N+1 hurts most — so it must not be O(rows). At most four
+    batched selects run regardless of how many conversations are on the page:
+    the referenced folders, the referenced documents, the spaces those documents
+    live in, and the caller's memberships in those spaces. Everything else is a
+    dict lookup.
+
+    Visibility is re-derived here rather than calling ``visible_document_ids``
+    per conversation: that helper reduces to "is the caller the owner of, or a
+    member of, this space" plus the document's own ``is_global`` flag, and both
+    halves answer for every row at once.
+
+    Degradation is deliberate and total. A scope whose target was deleted (the
+    FKs are ``ON DELETE SET NULL``), was moved to another space, or is no longer
+    visible to the caller reads back as ``kind='subject'`` /
+    ``label='Whole space'``. Never a dangling chip — and never a filename read
+    out of the history of a space the caller has since left.
+    """
+    folder_ids = {
+        c.scope_folder_id
+        for c in conversations
+        if c.scope_kind == "folder" and c.scope_folder_id is not None
+    }
+    document_ids = {
+        c.scope_document_id
+        for c in conversations
+        if c.scope_kind in ("document", "page") and c.scope_document_id is not None
+    }
+
+    folders: dict[int, Folder] = {}
+    if folder_ids:
+        rows = await session.execute(select(Folder).where(Folder.id.in_(folder_ids)))
+        folders = {f.id: f for f in rows.scalars().all()}
+
+    documents: dict[int, Document] = {}
+    if document_ids:
+        rows = await session.execute(
+            select(Document).where(Document.id.in_(document_ids))
+        )
+        documents = {d.id: d for d in rows.scalars().all()}
+
+    # Two more selects answer visibility for every referenced space at once.
+    subject_ids = {d.subject_id for d in documents.values()} | {
+        f.subject_id for f in folders.values()
+    }
+    public: set[int] = set()
+    unrestricted: set[int] = set()  # owner or explicit member -> sees every doc
+    if subject_ids:
+        subject_rows = await session.execute(
+            select(Subject.id, Subject.owner_id, Subject.is_global).where(
+                Subject.id.in_(subject_ids)
+            )
+        )
+        for subject_id, owner_id, is_global in subject_rows.all():
+            if is_global:
+                public.add(subject_id)
+            if owner_id == user.id:
+                unrestricted.add(subject_id)
+        member_rows = await session.execute(
+            select(SubjectMember.subject_id).where(
+                SubjectMember.subject_id.in_(subject_ids),
+                SubjectMember.user_id == user.id,
+            )
+        )
+        unrestricted.update(row[0] for row in member_rows.all())
+
+    return {
+        c.id: _scope_for(c, folders, documents, public, unrestricted)
+        for c in conversations
+    }
+
+
+def _scope_for(
+    conversation: Conversation,
+    folders: dict[int, Folder],
+    documents: dict[int, Document],
+    public: set[int],
+    unrestricted: set[int],
+) -> ConversationScope:
+    """Build one conversation's scope from the pre-loaded lookup dicts.
+
+    Pure and total: every path that cannot produce a trustworthy chip falls
+    through to ``whole_space_scope()``. The target must still live in the
+    conversation's own space, so a folder/document moved elsewhere degrades too.
+    """
+    kind = conversation.scope_kind
+
+    if kind == "folder":
+        folder = folders.get(conversation.scope_folder_id)
+        if (
+            folder is not None
+            and folder.subject_id == conversation.subject_id
+            and (folder.subject_id in unrestricted or folder.subject_id in public)
+        ):
+            return ConversationScope(
+                kind="folder", folder_id=folder.id, label=folder.name
+            )
+
+    elif kind in ("document", "page"):
+        document = documents.get(conversation.scope_document_id)
+        visible = (
+            document is not None
+            and document.subject_id == conversation.subject_id
+            and (document.subject_id in unrestricted or document.is_global)
+        )
+        if visible:
+            if kind == "document":
+                return ConversationScope(
+                    kind="document",
+                    document_id=document.id,
+                    label=document.filename,
+                )
+            # ``scope_page_number`` is 0-based on the wire; humans count from 1.
+            page_number = conversation.scope_page_number or 0
+            return ConversationScope(
+                kind="page",
+                document_id=document.id,
+                page_number=page_number,
+                label=f"{document.filename} · p.{page_number + 1}",
+            )
+
+    return whole_space_scope()
 
 
 async def _primed_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
@@ -127,10 +289,28 @@ async def chat(
     """
     Send a message and stream a RAG-powered response as Server-Sent Events.
 
-    Requires access to the subject AND a per-user Gemini key. Retrieval is
-    subject-scoped by default; if ``folder_id`` is provided, it must belong to
-    the subject (else 400) and retrieval is restricted to that folder and all
-    its subfolders. See the module docstring for the SSE event protocol.
+    Requires access to the subject AND a usable AI key. See the module docstring
+    for the SSE event protocol.
+
+    Retrieval scope (CONTRACTS C4) — at most one narrowing field, else 422 from
+    the schema:
+    - neither          -> the whole space
+    - ``folder_id``    -> that folder and all its subfolders; **400** if the
+      folder belongs to another space
+    - ``document_id``  -> that one document; **404** if it does not exist,
+      **400** if it belongs to another space (same codes as
+      ``study.py::_validate_scope``, which the frontend already relies on)
+
+    Passing a document id is NOT a way to read one: the scope is intersected
+    with ``visible_document_ids`` in the agent, so naming a hidden document
+    yields an empty candidate set, not its contents.
+
+    "This page" is deliberately not expressible here — it routes to
+    ``POST /chat/page``, which sends the rendered page to a vision model.
+
+    ``body.provider`` optionally overrides which model answers this one turn; it
+    is a 422 when the caller has no key for it (never a silent fallback to the
+    other model). Omitted -> their default provider.
 
     ``request`` is required by slowapi to key the per-IP chat limit; the message
     payload is ``body``.
@@ -140,9 +320,13 @@ async def chat(
         await require_folder_in_subject(
             session, folder_id=body.folder_id, subject_id=body.subject_id
         )
-    user_api_key = require_user_gemini_key(user)
+    if body.document_id is not None:
+        await _require_document_in_subject(
+            session, document_id=body.document_id, subject_id=body.subject_id
+        )
+    client = require_user_ai_client(user, body.provider)
 
-    agent = RagChatAgent(api_key=user_api_key)
+    agent = RagChatAgent(client)
     events = agent.chat_stream(session, body, user_id=user.id)
     stream = await _primed_stream(events)
     return StreamingResponse(
@@ -161,18 +345,30 @@ async def chat_about_page(
     """
     Ask about a specific PDF page; response is streamed as SSE.
 
-    Requires access to the document AND a per-user Gemini key. Sends the page
-    image + neighboring page chunks to Gemini. The document is loaded and
-    access-checked once here and passed to the agent. ``page_number`` must be a
-    valid 0-based index for the document (else 422).
+    Requires access to the document AND a usable AI key. Sends the page image +
+    neighboring page chunks to the resolved multimodal model. The document is
+    loaded and access-checked once here and passed to the agent. ``page_number``
+    must be a valid 0-based index for the document (else 422), and the document
+    must be a PDF — page chat renders a page, so a markdown/text/image document
+    is a 422 rather than a renderer crash.
+
+    The guard is ``require_document_fetch_access``, NOT ``require_document_access``:
+    the latter's ``subject_accessible`` fallback is satisfied by a public space,
+    so a non-member could page-chat an ``is_global=False`` document just by
+    naming its id — reading private material one page at a time. The stricter
+    guard layers ``visible_document_ids`` on top and returns 404, matching the
+    raw-bytes and page-image routes in ``documents.py``.
+
+    ``body.provider`` optionally overrides the model for this turn (422 if the
+    caller holds no key for it).
 
     ``request`` is required by slowapi to key the per-IP chat limit; the message
     payload is ``body``.
     """
-    document = await require_document_access(session, body.document_id, user)
-    user_api_key = require_user_gemini_key(user)
+    document = await require_document_fetch_access(session, body.document_id, user)
+    client = require_user_ai_client(user, body.provider)
 
-    agent = PageChatAgent(api_key=user_api_key)
+    agent = PageChatAgent(client)
     events = agent.chat_about_page_stream(
         session, body, user_id=user.id, document=document
     )
@@ -196,6 +392,11 @@ async def list_all_conversations(
     own ``created_at`` for an empty (no-message-yet) conversation — so no
     ``updated_at`` column / migration is needed. ``subject_name`` is joined in so
     each row can show a space subtitle in one request.
+
+    ``scope`` (CONTRACTS C4) is resolved for the whole page by ``_resolve_scopes``
+    in a fixed number of batched queries — the sidebar renders a scope chip per
+    row, and naming those chips one lookup at a time is precisely the N+1 this
+    endpoint must not have.
     """
     last_message_at = (
         select(func.max(Message.created_at))
@@ -213,6 +414,9 @@ async def list_all_conversations(
         .limit(limit)
     )
 
+    rows = result.all()
+    scopes = await _resolve_scopes(session, [row[0] for row in rows], user)
+
     return [
         ConversationSummary(
             id=conversation.id,
@@ -221,8 +425,9 @@ async def list_all_conversations(
             title=conversation.title,
             created_at=str(conversation.created_at),
             updated_at=str(updated_at_value),
+            scope=scopes[conversation.id],
         )
-        for conversation, subject_name, updated_at_value in result.all()
+        for conversation, subject_name, updated_at_value in rows
     ]
 
 
@@ -257,8 +462,14 @@ async def get_conversation(
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Get one of the caller's own conversations with all its messages."""
+    """Get one of the caller's own conversations with all its messages.
+
+    ``conversation.scope`` is what the LAST turn was scoped to, so reopening a
+    chat restores "chat with this document" instead of silently widening back to
+    the whole space (CONTRACTS C4).
+    """
     conversation = await _load_owned_conversation(session, conversation_id, user)
+    scopes = await _resolve_scopes(session, [conversation], user)
 
     messages_result = await session.execute(
         select(Message)
@@ -273,6 +484,7 @@ async def get_conversation(
             subject_id=conversation.subject_id,
             title=conversation.title,
             created_at=str(conversation.created_at),
+            scope=scopes[conversation.id],
         ),
         messages=[
             MessageResponse(
@@ -302,11 +514,13 @@ async def rename_conversation(
     conversation.title = body.title
     await session.commit()
     await session.refresh(conversation)
+    scopes = await _resolve_scopes(session, [conversation], user)
     return ConversationResponse(
         id=conversation.id,
         subject_id=conversation.subject_id,
         title=conversation.title,
         created_at=str(conversation.created_at),
+        scope=scopes[conversation.id],
     )
 
 
@@ -356,6 +570,7 @@ async def list_conversations(
         .limit(50)
     )
     conversations = result.scalars().all()
+    scopes = await _resolve_scopes(session, conversations, user)
 
     return [
         ConversationResponse(
@@ -363,6 +578,7 @@ async def list_conversations(
             subject_id=c.subject_id,
             title=c.title,
             created_at=str(c.created_at),
+            scope=scopes[c.id],
         )
         for c in conversations
     ]

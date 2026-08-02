@@ -44,7 +44,11 @@ async def test_owner_userref_present_on_list_and_public(async_client: AsyncClien
     assert owner["full_name"] == "ownerref"
     assert "email" not in owner
 
-    public = await async_client.get("/api/v1/subjects/public", headers=headers)
+    # exclude_mine=false: discovery hides the caller's own spaces by default, and
+    # this assertion is about the owner UserRef, not about the discovery filter.
+    public = await async_client.get(
+        "/api/v1/subjects/public?exclude_mine=false", headers=headers
+    )
     assert public.json()["subjects"][0]["owner"]["username"] == "owner-ref"
 
 

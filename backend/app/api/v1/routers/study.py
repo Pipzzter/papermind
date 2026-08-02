@@ -6,9 +6,12 @@ missing id and an artifact owned by someone else both return **404** (never 403)
 so members of a shared subject cannot enumerate each other's study material.
 
 Generation (guides/quizzes/decks) is asynchronous: the create endpoint validates
-scope + the caller's Gemini key, inserts the artifact as ``pending``, kicks off a
-background task (``services/study/runner.py``), and returns immediately with the
-artifact so the client can poll ``GET`` for status → ``completed``.
+scope + resolves the caller's AI provider/key, inserts the artifact as
+``pending``, kicks off a background task (``services/study/runner.py``), and
+returns immediately with the artifact so the client can poll ``GET`` for status
+→ ``completed``. The resolved provider travels *with* the job: the background
+worker must not re-resolve it later, or a preference changed mid-generation
+would finish the artifact on a different model than the one requested.
 
 Mounted at ``/study`` (see ``routers/__init__.py``). Access to the underlying
 subject/folder/document is enforced via ``services/access.py`` before any
@@ -18,6 +21,7 @@ generation is scheduled.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -63,11 +67,13 @@ from app.schemas.study import (
     StudyGuideDetail,
     StudyGuideListResponse,
     StudyGuideSummary,
+    StudyOverviewResponse,
 )
 from app.services.access import (
     require_folder_in_subject,
     require_subject_access,
-    require_user_gemini_key,
+    require_user_ai_client,
+    require_user_ai_credentials,
 )
 from app.services.study import grading, runner
 from app.services.study.grading import GradeResult
@@ -77,7 +83,7 @@ from app.services.study.srs import (
     next_due,
     review as srs_review,
 )
-from app.services.agents.llm_client import GeminiClient
+from app.services.agents.providers import BaseLLMClient
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -128,6 +134,34 @@ async def _validate_scope(
 
 
 # =========================================================================== #
+# 0. COMBINED OVERVIEW
+# =========================================================================== #
+@router.get("/overview", response_model=StudyOverviewResponse)
+async def study_overview(
+    user: CurrentUser,
+    subject_id: int = Query(...),
+    session: AsyncSession = Depends(get_session),
+):
+    """All three study lists for one subject in a single round trip.
+
+    Identical content to ``GET /study/{guides,quizzes,decks}`` called
+    separately — the element schemas are the same objects — but it resolves the
+    caller and checks subject access **once** instead of three times. Opening
+    the Learn tab used to cost three independent auth + access lookups plus a
+    three-way race on the slowest list; this collapses that to one.
+
+    The three individual endpoints remain and are unchanged; a client that does
+    not know about this route keeps working.
+    """
+    await require_subject_access(session, subject_id=subject_id, user=user)
+    return StudyOverviewResponse(
+        guides=await _guides_for(session, subject_id, user.id),
+        quizzes=await _quizzes_for(session, subject_id, user.id),
+        decks=await _decks_for(session, subject_id, user.id),
+    )
+
+
+# =========================================================================== #
 # A. STUDY GUIDES
 # =========================================================================== #
 @router.post("/guides", response_model=StudyGuideDetail, status_code=201)
@@ -140,12 +174,13 @@ async def create_guide(
 ):
     """Create a study guide and kick off background generation.
 
-    Requires subject access + a Gemini key (403 without one). Returns the guide
-    immediately as ``pending``; poll ``GET /study/guides/{id}`` for status.
+    Requires subject access + a usable AI key (403 without one; 422 when
+    ``body.provider`` names a provider the caller has no key for). Returns the
+    guide immediately as ``pending``; poll ``GET /study/guides/{id}`` for status.
     ``request`` is required by slowapi to key the per-IP generation limit.
     """
     await _validate_scope(session, body, user)
-    api_key = require_user_gemini_key(user)
+    resolved = require_user_ai_credentials(user, body.provider)
 
     title = (body.title or "").strip() or "Study guide"
     guide = StudyGuide(
@@ -160,7 +195,9 @@ async def create_guide(
     await session.commit()
     await session.refresh(guide)
 
-    runner.start_guide_generation(guide.id, api_key)
+    runner.start_guide_generation(
+        guide.id, api_key=resolved.api_key, provider=resolved.provider.value
+    )
     return StudyGuideDetail.model_validate(guide)
 
 
@@ -172,18 +209,8 @@ async def list_guides(
 ):
     """List the caller's own guides for an accessible subject (newest first)."""
     await require_subject_access(session, subject_id=subject_id, user=user)
-    rows = (
-        await session.execute(
-            select(StudyGuide)
-            .where(
-                StudyGuide.subject_id == subject_id,
-                StudyGuide.user_id == user.id,
-            )
-            .order_by(StudyGuide.created_at.desc())
-        )
-    ).scalars().all()
     return StudyGuideListResponse(
-        guides=[StudyGuideSummary.model_validate(g) for g in rows]
+        guides=await _guides_for(session, subject_id, user.id)
     )
 
 
@@ -224,12 +251,13 @@ async def create_quiz(
 ):
     """Create a quiz and kick off background generation.
 
-    Requires subject access + a Gemini key. Returns the quiz as ``pending``;
+    Requires subject access + a usable AI key (403 without one; 422 for a
+    ``provider`` the caller has no key for). Returns the quiz as ``pending``;
     poll ``GET /study/quizzes/{id}`` for status/questions.
     ``request`` is required by slowapi to key the per-IP generation limit.
     """
     await _validate_scope(session, body, user)
-    api_key = require_user_gemini_key(user)
+    resolved = require_user_ai_credentials(user, body.provider)
 
     title = (body.title or "").strip() or "Quiz"
     quiz = Quiz(
@@ -246,7 +274,8 @@ async def create_quiz(
 
     runner.start_quiz_generation(
         quiz.id,
-        api_key,
+        api_key=resolved.api_key,
+        provider=resolved.provider.value,
         num_questions=body.num_questions,
         question_mix=body.question_mix,
     )
@@ -261,15 +290,9 @@ async def list_quizzes(
 ):
     """List the caller's own quizzes for an accessible subject (newest first)."""
     await require_subject_access(session, subject_id=subject_id, user=user)
-    rows = (
-        await session.execute(
-            select(Quiz)
-            .where(Quiz.subject_id == subject_id, Quiz.user_id == user.id)
-            .order_by(Quiz.created_at.desc())
-        )
-    ).scalars().all()
-    summaries = [await _quiz_summary(session, q) for q in rows]
-    return QuizListResponse(quizzes=summaries)
+    return QuizListResponse(
+        quizzes=await _quizzes_for(session, subject_id, user.id)
+    )
 
 
 @router.get("/quizzes/{quiz_id}", response_model=QuizDetail)
@@ -336,9 +359,12 @@ async def submit_attempt(
 ):
     """Submit all answers for an attempt; grade + score + per-question review.
 
-    MCQs are graded locally; short answers are graded by Gemini (needs the
-    caller's key). Idempotency: re-submitting a finished attempt returns its
-    stored results without re-grading.
+    MCQs are graded locally; short answers are graded by the caller's default AI
+    provider (needs a key — 403 without one). Grading is not overridable
+    per-request: it is a rubric check, not authored content, so it follows the
+    profile default rather than adding a knob to every submission body.
+    Idempotency: re-submitting a finished attempt returns its stored results
+    without re-grading.
     """
     quiz = await _load_owned(session, Quiz, quiz_id, user)
     attempt = await _load_attempt(session, attempt_id, quiz.id, user)
@@ -358,10 +384,9 @@ async def submit_attempt(
         for q in questions
         if q.type == QuestionType.SHORT_ANSWER
     )
-    client: GeminiClient | None = None
+    client: BaseLLMClient | None = None
     if needs_llm:
-        api_key = require_user_gemini_key(user)
-        client = GeminiClient(api_key=api_key)
+        client = require_user_ai_client(user)
 
     correct_count = 0
     for q in questions:
@@ -445,10 +470,12 @@ async def create_deck(
 ):
     """Create a flashcard deck and kick off background generation.
 
+    Requires subject access + a usable AI key (403 without one; 422 for a
+    ``provider`` the caller has no key for).
     ``request`` is required by slowapi to key the per-IP generation limit.
     """
     await _validate_scope(session, body, user)
-    api_key = require_user_gemini_key(user)
+    resolved = require_user_ai_credentials(user, body.provider)
 
     name = (body.name or "").strip() or "Flashcards"
     deck = FlashcardDeck(
@@ -463,7 +490,12 @@ async def create_deck(
     await session.commit()
     await session.refresh(deck)
 
-    runner.start_deck_generation(deck.id, api_key, max_cards=body.max_cards)
+    runner.start_deck_generation(
+        deck.id,
+        api_key=resolved.api_key,
+        provider=resolved.provider.value,
+        max_cards=body.max_cards,
+    )
     return await _deck_summary(session, deck)
 
 
@@ -475,18 +507,7 @@ async def list_decks(
 ):
     """List the caller's own decks for an accessible subject (with due counts)."""
     await require_subject_access(session, subject_id=subject_id, user=user)
-    rows = (
-        await session.execute(
-            select(FlashcardDeck)
-            .where(
-                FlashcardDeck.subject_id == subject_id,
-                FlashcardDeck.user_id == user.id,
-            )
-            .order_by(FlashcardDeck.created_at.desc())
-        )
-    ).scalars().all()
-    summaries = [await _deck_summary(session, d) for d in rows]
-    return DeckListResponse(decks=summaries)
+    return DeckListResponse(decks=await _decks_for(session, subject_id, user.id))
 
 
 @router.get("/decks/{deck_id}", response_model=DeckDetail)
@@ -499,9 +520,10 @@ async def get_deck(
     deck = await _load_owned(session, FlashcardDeck, deck_id, user)
     cards = await _deck_cards(session, deck.id)
     summary = await _deck_summary(session, deck)
+    filenames = await _filenames_for(session, (c.source_document_id for c in cards))
     return DeckDetail(
         **summary.model_dump(),
-        cards=[await _card_public(session, c) for c in cards],
+        cards=[await _card_public(session, c, filenames) for c in cards],
     )
 
 
@@ -531,7 +553,10 @@ async def review_next(
     ).scalars().all()
 
     due_count = await _due_count(session, deck.id, now)
-    cards = [await _card_public(session, c) for c in due_rows]
+    filenames = await _filenames_for(
+        session, (c.source_document_id for c in due_rows)
+    )
+    cards = [await _card_public(session, c, filenames) for c in due_rows]
     return ReviewNextResponse(
         deck_id=deck.id, due_count=due_count, cards=cards
     )
@@ -784,9 +809,25 @@ async def _due_count(session: AsyncSession, deck_id: int, now: datetime) -> int:
 
 
 async def _card_public(
-    session: AsyncSession, card: Flashcard
+    session: AsyncSession,
+    card: Flashcard,
+    filenames: dict[int, str] | None = None,
 ) -> FlashcardPublic:
-    filename = await _document_filename(session, card.source_document_id)
+    """Render one card. Pass ``filenames`` when rendering many.
+
+    ``filenames`` is a pre-fetched ``{document_id: filename}`` map (see
+    ``_filenames_for``); it turns what was one SELECT *per card* into one SELECT
+    per response. ``None`` means "look it up yourself", which keeps the
+    single-card callers (add/edit/review) exactly as they were. A card whose
+    source document was deleted is simply absent from the map and correctly
+    yields ``None`` — same as the per-card lookup returning no row.
+    """
+    if filenames is None:
+        filename = await _document_filename(session, card.source_document_id)
+    elif card.source_document_id is None:
+        filename = None
+    else:
+        filename = filenames.get(card.source_document_id)
     return FlashcardPublic(
         id=card.id,
         front=card.front,
@@ -814,6 +855,194 @@ async def _document_filename(
     ).scalar_one_or_none()
 
 
+async def _filenames_for(
+    session: AsyncSession, document_ids: Iterable[int | None]
+) -> dict[int, str]:
+    """Resolve many ``source_document_id`` values to filenames in one SELECT.
+
+    Nulls and duplicates are collapsed first. Ids whose document row no longer
+    exists are simply missing from the result, so callers get ``None`` for them
+    (``source_document_id`` is ``ON DELETE SET NULL``, but a card read in the
+    same transaction as a delete can still carry a dangling id).
+    """
+    ids = {doc_id for doc_id in document_ids if doc_id is not None}
+    if not ids:
+        return {}
+    rows = await session.execute(
+        select(Document.id, Document.filename).where(Document.id.in_(ids))
+    )
+    return {row.id: row.filename for row in rows}
+
+
+# --------------------------------------------------------------------------- #
+# List builders — one query per list, shared by the individual endpoints and
+# by ``GET /overview``. Every one of these used to run a COUNT per row.
+# --------------------------------------------------------------------------- #
+async def _guides_for(
+    session: AsyncSession, subject_id: int, user_id: int
+) -> list[StudyGuideSummary]:
+    """The caller's guides for one subject, newest first (1 query).
+
+    Selects the summary columns explicitly instead of the ``StudyGuide``
+    entity. ``content_md`` holds the entire generated markdown body and
+    ``StudyGuideSummary`` has no field for it, so loading the entity ships and
+    asyncpg-decodes every byte only for Pydantic to discard it.
+
+    Explicit columns rather than ``defer(StudyGuide.content_md)`` on purpose: a
+    deferred attribute on an identity-mapped entity makes a later ``content_md``
+    read *in the same session* an implicit lazy load, which raises under
+    asyncio. Projecting to columns never puts a ``StudyGuide`` in the identity
+    map at all, so ``get_guide`` and the generation runner are untouched.
+    """
+    rows = (
+        await session.execute(
+            select(
+                StudyGuide.id,
+                StudyGuide.subject_id,
+                StudyGuide.document_id,
+                StudyGuide.folder_id,
+                StudyGuide.title,
+                StudyGuide.status,
+                StudyGuide.error_message,
+                StudyGuide.created_at,
+                StudyGuide.completed_at,
+            )
+            .where(
+                StudyGuide.subject_id == subject_id,
+                StudyGuide.user_id == user_id,
+            )
+            .order_by(StudyGuide.created_at.desc())
+        )
+    ).all()
+    return [
+        StudyGuideSummary(
+            id=r.id,
+            subject_id=r.subject_id,
+            document_id=r.document_id,
+            folder_id=r.folder_id,
+            title=r.title,
+            status=r.status,
+            error_message=r.error_message,
+            created_at=r.created_at,
+            completed_at=r.completed_at,
+        )
+        for r in rows
+    ]
+
+
+async def _quizzes_for(
+    session: AsyncSession, subject_id: int, user_id: int
+) -> list[QuizSummary]:
+    """The caller's quizzes for one subject, newest first (2 queries).
+
+    The question counts come from a single grouped aggregate rather than one
+    ``COUNT`` per quiz (which made this ``1 + Q`` sequential round trips).
+    """
+    rows = (
+        await session.execute(
+            select(Quiz)
+            .where(Quiz.subject_id == subject_id, Quiz.user_id == user_id)
+            .order_by(Quiz.created_at.desc())
+        )
+    ).scalars().all()
+    counts = await _question_counts(session, [q.id for q in rows])
+    return [
+        QuizSummary(
+            id=q.id,
+            subject_id=q.subject_id,
+            document_id=q.document_id,
+            folder_id=q.folder_id,
+            title=q.title,
+            status=q.status,
+            error_message=q.error_message,
+            question_count=counts.get(q.id, 0),
+            created_at=q.created_at,
+            completed_at=q.completed_at,
+        )
+        for q in rows
+    ]
+
+
+async def _decks_for(
+    session: AsyncSession, subject_id: int, user_id: int
+) -> list[DeckSummary]:
+    """The caller's decks for one subject, newest first (2 queries).
+
+    Card and due counts come from one grouped aggregate over all decks; this
+    used to be *two* ``COUNT`` queries per deck (24 sequential round trips for
+    ten decks), which is the bulk of why the Learn tab felt slow.
+    """
+    rows = (
+        await session.execute(
+            select(FlashcardDeck)
+            .where(
+                FlashcardDeck.subject_id == subject_id,
+                FlashcardDeck.user_id == user_id,
+            )
+            .order_by(FlashcardDeck.created_at.desc())
+        )
+    ).scalars().all()
+    stats = await _deck_card_stats(session, [d.id for d in rows], _now())
+    return [
+        DeckSummary(
+            id=d.id,
+            subject_id=d.subject_id,
+            document_id=d.document_id,
+            folder_id=d.folder_id,
+            name=d.name,
+            status=d.status,
+            error_message=d.error_message,
+            card_count=stats.get(d.id, (0, 0))[0],
+            due_count=stats.get(d.id, (0, 0))[1],
+            created_at=d.created_at,
+            completed_at=d.completed_at,
+        )
+        for d in rows
+    ]
+
+
+async def _question_counts(
+    session: AsyncSession, quiz_ids: list[int]
+) -> dict[int, int]:
+    """``{quiz_id: question_count}`` for many quizzes in one grouped query."""
+    if not quiz_ids:
+        return {}
+    rows = await session.execute(
+        select(QuizQuestion.quiz_id, func.count(QuizQuestion.id))
+        .where(QuizQuestion.quiz_id.in_(quiz_ids))
+        .group_by(QuizQuestion.quiz_id)
+    )
+    return {quiz_id: count for quiz_id, count in rows}
+
+
+async def _deck_card_stats(
+    session: AsyncSession, deck_ids: list[int], now: datetime
+) -> dict[int, tuple[int, int]]:
+    """``{deck_id: (card_count, due_count)}`` for many decks in one query.
+
+    ``due_count`` uses a ``FILTER`` aggregate so both counts come from a single
+    pass. The due predicate is deliberately identical to ``_due_count``: a card
+    with a NULL ``due_at`` is brand new and therefore **due now**.
+
+    Decks with no cards produce no group row, so callers must read this with a
+    ``(0, 0)`` default — an empty deck still has to appear in the list.
+    """
+    if not deck_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            Flashcard.deck_id,
+            func.count(Flashcard.id).label("card_count"),
+            func.count(Flashcard.id)
+            .filter((Flashcard.due_at.is_(None)) | (Flashcard.due_at <= now))
+            .label("due_count"),
+        )
+        .where(Flashcard.deck_id.in_(deck_ids))
+        .group_by(Flashcard.deck_id)
+    )
+    return {r.deck_id: (r.card_count, r.due_count) for r in rows}
+
+
 async def _build_attempt_result(
     session: AsyncSession, quiz: Quiz, attempt: QuizAttempt
 ) -> QuizAttemptResult:
@@ -825,6 +1054,10 @@ async def _build_attempt_result(
         )
     ).scalars().all()
     answers_by_qid = {a.question_id: a for a in answers}
+    # One SELECT for every question's source filename, not one per question.
+    filenames = await _filenames_for(
+        session, (q.source_document_id for q in questions)
+    )
 
     results: list[QuizAnswerResult] = []
     correct_count = 0
@@ -833,7 +1066,11 @@ async def _build_attempt_result(
         is_correct = bool(ans.is_correct) if ans else False
         if is_correct:
             correct_count += 1
-        filename = await _document_filename(session, q.source_document_id)
+        filename = (
+            filenames.get(q.source_document_id)
+            if q.source_document_id is not None
+            else None
+        )
         results.append(
             QuizAnswerResult(
                 question_id=q.id,

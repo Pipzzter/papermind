@@ -25,10 +25,17 @@ def _configure_client_id(monkeypatch, client_id: str = "test-google-client-id"):
     )
 
 
-def _patch_verifier(monkeypatch, idinfo):
-    """Patch the Google verifier to return ``idinfo`` (or raise if it's an Exception)."""
+def _patch_verifier(monkeypatch, idinfo, calls: list | None = None):
+    """Patch the Google verifier to return ``idinfo`` (or raise if it's an Exception).
 
-    def _fake(credential, request, client_id):  # noqa: ANN001 - test stub
+    Accepts ``**kwargs`` so the stub keeps matching the real signature as the
+    router passes more options (e.g. ``clock_skew_in_seconds``). Pass ``calls``
+    to capture each invocation's kwargs for assertions.
+    """
+
+    def _fake(credential, request, client_id, **kwargs):  # noqa: ANN001 - test stub
+        if calls is not None:
+            calls.append(kwargs)
         if isinstance(idinfo, Exception):
             raise idinfo
         return idinfo
@@ -192,6 +199,41 @@ async def test_google_not_configured_returns_503(
     )
     assert resp.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert resp.json()["detail"] == "Google sign-in is not configured"
+
+
+async def test_google_verification_allows_clock_skew(
+    async_client: AsyncClient, monkeypatch
+):
+    """A sub-second clock difference must not reject a valid credential.
+
+    google-auth defaults ``clock_skew_in_seconds`` to 0, so a token whose ``iat``
+    is one second ahead of our clock fails with "Token used too early" — routine
+    when the host drifts, and near-guaranteed inside a container whose clock lags.
+    Regression test: the router must pass a non-zero tolerance.
+    """
+    _configure_client_id(monkeypatch)
+    calls: list[dict] = []
+    _patch_verifier(
+        monkeypatch,
+        {
+            "sub": "google-sub-5005",
+            "email": "skew@example.com",
+            "email_verified": True,
+            "name": "Skew User",
+        },
+        calls=calls,
+    )
+
+    resp = await async_client.post(
+        "/api/v1/auth/google", json={"credential": "fake-jwt"}
+    )
+
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert len(calls) == 1
+    assert calls[0]["clock_skew_in_seconds"] >= 5, (
+        "the router must allow a few seconds of clock skew, got "
+        f"{calls[0].get('clock_skew_in_seconds')!r}"
+    )
 
 
 async def test_google_requires_credential(async_client: AsyncClient, monkeypatch):

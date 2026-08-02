@@ -4,13 +4,15 @@ In-process ingestion queue
 A deliberately simple background execution model for PDF ingestion: a bounded
 ``asyncio.Queue`` fed by the upload endpoint and drained by a small pool of
 worker tasks started on app startup (lifespan) and stopped gracefully on
-shutdown. **No Celery/Redis** — ingestion is I/O-bound (Gemini calls) and the
+shutdown. **No Celery/Redis** — ingestion is I/O-bound (LLM calls) and the
 throughput target is modest, so an in-process pool keeps the deployment a single
 process while freeing the HTTP request from doing the work inline.
 
 Design notes:
-- Jobs are ``IngestionJob(document_id, api_key)``. The Gemini key belongs to the
-  uploading user, so it travels with the job rather than being read from config.
+- Jobs are ``IngestionJob(document_id, api_key, provider)``. Both the key and the
+  provider choice belong to the uploading user, so they travel with the job
+  rather than being read from config — a job must be processed by the same model
+  the uploader was authorized for, even if they later change their default.
 - Each worker opens its **own** ``AsyncSession`` per job (never a request
   session) so ingestion outlives the request that enqueued it.
 - The queue does **not** survive a process restart. On startup, any document
@@ -41,10 +43,16 @@ RESTART_INTERRUPT_MESSAGE = "interrupted by restart"
 
 @dataclass
 class IngestionJob:
-    """A unit of background work: ingest one document with a given API key."""
+    """A unit of background work: ingest one document with a given provider+key.
+
+    ``provider`` is the plain provider name (``"gemini"`` / ``"openai"``); an
+    unset or unrecognised value falls back to the default client so a queued job
+    never dies on a stale string.
+    """
 
     document_id: int
     api_key: Optional[str] = None
+    provider: Optional[str] = None
 
 
 class IngestionQueue:
@@ -99,12 +107,25 @@ class IngestionQueue:
         self._workers = []
         logger.info("Ingestion queue stopped")
 
-    async def enqueue(self, document_id: int, api_key: Optional[str] = None) -> None:
+    async def enqueue(
+        self,
+        document_id: int,
+        api_key: Optional[str] = None,
+        provider: Optional[str] = None,
+    ) -> None:
         """Add a document to the queue. Raises ``RuntimeError`` if not running."""
         if not self._running:
             raise RuntimeError("Ingestion queue is not running")
-        await self._queue.put(IngestionJob(document_id=document_id, api_key=api_key))
-        logger.info("Enqueued document %d for ingestion", document_id)
+        await self._queue.put(
+            IngestionJob(
+                document_id=document_id, api_key=api_key, provider=provider
+            )
+        )
+        logger.info(
+            "Enqueued document %d for ingestion (provider=%s)",
+            document_id,
+            provider or "default",
+        )
 
     async def _worker_loop(self, worker_id: int) -> None:
         """Pull jobs forever, running each in its own DB session."""
@@ -140,6 +161,7 @@ class IngestionQueue:
                 pipeline = build_pipeline_for(
                     document.file_type,
                     api_key=job.api_key,
+                    provider=job.provider,
                     concurrency=settings.ingestion_concurrency,
                     file_path=document.file_path,
                 )

@@ -2,7 +2,8 @@
 /**
  * Themed 404 page for unknown URLs (also used for unknown profiles/spaces).
  * On-brand (Paper & Ink): brand mark, a big Playfair "404", a clear message,
- * and two ways back into the app — Home and Library (PRODUCT §4.14).
+ * and two ways back into the app — Home and Discover (PRODUCT §4.14). `/library`
+ * is still the right URL; only the label changed in refactor v4.
  */
 import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -27,8 +28,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
           Back home
         </RouterLink>
         <RouterLink to="/library" class="btn-outline px-5 py-2.5 text-sm">
-          <AppIcon name="layers" class="h-4 w-4" />
-          Go to library
+          <AppIcon name="compass" class="h-4 w-4" />
+          Discover spaces
         </RouterLink>
       </div>
     </section>

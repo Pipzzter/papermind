@@ -151,7 +151,7 @@ async function onSubmit() {
         <input v-model="isGlobal" type="checkbox" class="sr-only" />
         <span
           class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
-          :class="isGlobal ? 'border-accent bg-accent text-[#fff8f0]' : 'border-line bg-surface'"
+          :class="isGlobal ? 'border-accent bg-accent text-on-accent' : 'border-line bg-surface'"
         >
           <AppIcon v-if="isGlobal" name="check" class="h-3.5 w-3.5" />
         </span>
@@ -162,7 +162,7 @@ async function onSubmit() {
           </span>
           <span class="mt-0.5 block text-xs text-ink-muted">
             Anyone can discover and add a public space. Leave off to keep it private and shared only
-            with members you add — you can publish it later from your library.
+            with members you add — you can publish it later from the space's settings.
           </span>
         </span>
       </label>

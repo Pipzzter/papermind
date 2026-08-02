@@ -2,17 +2,22 @@
 
 Each ``generate_*`` coroutine takes an **own** ``AsyncSession`` (never a request
 session — generation outlives the HTTP request that started it), the artifact
-id, and the caller's Gemini API key. It:
+id, and the caller's API key + provider choice. It:
 
 1. loads the artifact, marks it ``generating``;
 2. resolves the scope to chunks, samples them for spread;
-3. calls Gemini (map-reduce for guides; structured JSON for quizzes/decks);
+3. calls the model (map-reduce for guides; structured JSON for quizzes/decks);
 4. persists children and marks ``completed`` — or marks ``failed`` with a
    message on any error (it never raises out; the background runner logs).
 
-Gemini is reached only through :class:`GeminiClient`, so tests mock at that
-boundary. The heavy work (LLM calls) is awaited, so the event loop is never
-blocked.
+The provider name travels with the request instead of being re-resolved here,
+because generation runs after the response has been sent: re-reading the user's
+default at that point could silently switch models mid-flight if they changed it.
+``build_client`` turns the pair into a
+:class:`~app.services.agents.providers.BaseLLMClient`, and the LLM is only
+reached through that interface — so tests mock at one boundary and neither
+provider leaks into this module. The heavy work (LLM calls) is awaited, so the
+event loop is never blocked.
 
 Generation runs via a scoped ``asyncio.create_task`` kicked off by the router
 (see ``services/study/runner.py``), NOT the ingestion queue: study generation is
@@ -40,7 +45,7 @@ from app.schemas.study import (
     LLMFlashcardResponse,
     LLMQuizResponse,
 )
-from app.services.agents.llm_client import GeminiClient
+from app.services.agents.providers import build_client
 from app.services.study.prompts import (
     build_flashcards_prompt,
     build_guide_map_prompt,
@@ -95,7 +100,11 @@ async def _mark_failed(
 # A. Study guide
 # --------------------------------------------------------------------------- #
 async def generate_study_guide(
-    session: AsyncSession, guide_id: int, api_key: str
+    session: AsyncSession,
+    guide_id: int,
+    api_key: str,
+    *,
+    provider: str | None = None,
 ) -> None:
     """Generate a guide via map-reduce over the scope's documents."""
     guide = await session.get(StudyGuide, guide_id)
@@ -109,6 +118,9 @@ async def generate_study_guide(
         doc_ids = await resolve_scope_document_ids(
             session,
             subject_id=guide.subject_id,
+            # The guide is private to its creator, so they are the only viewer
+            # whose per-document visibility matters (see scope.py).
+            user_id=guide.user_id,
             document_id=guide.document_id,
             folder_id=guide.folder_id,
         )
@@ -118,7 +130,7 @@ async def generate_study_guide(
             )
             return
 
-        client = GeminiClient(api_key=api_key)
+        client = build_client(provider, api_key)
 
         # MAP: summarize each document's chunks (in reading order).
         per_doc_summaries: list[str] = []
@@ -169,6 +181,7 @@ async def generate_quiz(
     quiz_id: int,
     api_key: str,
     *,
+    provider: str | None = None,
     num_questions: int,
     question_mix: str,
 ) -> None:
@@ -184,6 +197,7 @@ async def generate_quiz(
         chunks = await _sampled_scope_chunks(
             session,
             subject_id=quiz.subject_id,
+            user_id=quiz.user_id,
             document_id=quiz.document_id,
             folder_id=quiz.folder_id,
             max_chunks=_QUIZ_SAMPLE_CHUNKS,
@@ -194,7 +208,7 @@ async def generate_quiz(
             )
             return
 
-        client = GeminiClient(api_key=api_key)
+        client = build_client(provider, api_key)
         prompt = build_quiz_prompt(
             chunks_text=format_chunks_for_prompt(chunks),
             num_questions=num_questions,
@@ -255,6 +269,7 @@ async def generate_deck(
     deck_id: int,
     api_key: str,
     *,
+    provider: str | None = None,
     max_cards: int,
 ) -> None:
     """Generate flashcards from a spread sample of the scope's chunks."""
@@ -269,6 +284,7 @@ async def generate_deck(
         chunks = await _sampled_scope_chunks(
             session,
             subject_id=deck.subject_id,
+            user_id=deck.user_id,
             document_id=deck.document_id,
             folder_id=deck.folder_id,
             max_chunks=_DECK_SAMPLE_CHUNKS,
@@ -279,7 +295,7 @@ async def generate_deck(
             )
             return
 
-        client = GeminiClient(api_key=api_key)
+        client = build_client(provider, api_key)
         prompt = build_flashcards_prompt(
             chunks_text=format_chunks_for_prompt(chunks),
             max_cards=max_cards,
@@ -334,14 +350,20 @@ async def _sampled_scope_chunks(
     session: AsyncSession,
     *,
     subject_id: int,
+    user_id: int | None,
     document_id: int | None,
     folder_id: int | None,
     max_chunks: int,
 ) -> list[ScopeChunk]:
-    """Resolve scope -> load chunks -> sample a spread. May return ``[]``."""
+    """Resolve scope -> load chunks -> sample a spread. May return ``[]``.
+
+    ``user_id`` is the artifact's creator; it narrows the scope to documents
+    that user may actually see (see ``scope.resolve_scope_document_ids``).
+    """
     doc_ids = await resolve_scope_document_ids(
         session,
         subject_id=subject_id,
+        user_id=user_id,
         document_id=document_id,
         folder_id=folder_id,
     )

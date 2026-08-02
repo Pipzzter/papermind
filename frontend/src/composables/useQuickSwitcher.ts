@@ -14,14 +14,7 @@ import type { ConversationSummary, Subject } from '@/types'
 // --- Types -------------------------------------------------------------------
 export type SwitcherGroupKey = 'pages' | 'spaces' | 'conversations'
 /** Icons used by switcher rows (a subset of AppIcon's names). */
-export type SwitcherIcon =
-  | 'home'
-  | 'layers'
-  | 'chat'
-  | 'graduation'
-  | 'settings'
-  | 'user'
-  | 'book'
+export type SwitcherIcon = 'home' | 'layers' | 'chat' | 'settings' | 'user' | 'book'
 
 export interface SwitcherItem {
   /** Stable id (also used as the aria option id). */
@@ -62,19 +55,25 @@ function toggle(): void {
 }
 
 // --- Item building (pure) ----------------------------------------------------
-/** The always-present navigation targets. "Your profile" needs a handle. */
+/**
+ * The always-present navigation targets — the three destinations of the v4 shell
+ * (Home / Discover / Chat) plus Settings. "View as public" needs a handle — it
+ * is the same phrase the user menu, the identity card and the settings page use
+ * for this door (v5, reports #2/#6), so the switcher is not the one surface that
+ * calls it something else.
+ * Learn is no longer a page: it lives inside a Space, so there is no Study entry.
+ */
 export function buildPageItems(username?: string | null): SwitcherItem[] {
   const items: SwitcherItem[] = [
     { id: 'page-home', label: 'Home', to: '/', icon: 'home', group: 'pages' },
-    { id: 'page-library', label: 'Library', to: '/library', icon: 'layers', group: 'pages' },
+    { id: 'page-library', label: 'Discover', to: '/library', icon: 'layers', group: 'pages' },
     { id: 'page-chat', label: 'Chat', to: '/chat', icon: 'chat', group: 'pages' },
-    { id: 'page-study', label: 'Study', to: '/study', icon: 'graduation', group: 'pages' },
-    { id: 'page-account', label: 'Account', to: '/profile', icon: 'settings', group: 'pages' },
+    { id: 'page-settings', label: 'Settings', to: '/settings', icon: 'settings', group: 'pages' },
   ]
   if (username) {
     items.push({
       id: 'page-profile',
-      label: 'Your profile',
+      label: 'View as public',
       to: `/u/${username}`,
       icon: 'user',
       group: 'pages',

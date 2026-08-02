@@ -1,26 +1,58 @@
 <script setup lang="ts">
 /**
  * Scope picker: choose whether a study artifact is generated from the whole
- * subject, a single folder (recursive), or a single document. Emits a
- * `StudyScope` via v-model:scope. Loads the subject's folders + documents
- * directly (independent of the chat materials store) and only offers documents
- * that have finished ingesting (status completed) since only those have chunks.
+ * space, a single folder (recursive), or a single document. Emits a
+ * `StudyScope` via v-model:scope, and only offers documents that have finished
+ * ingesting (status completed) since only those have chunks.
+ *
+ * Folders + documents come from the `materials` store when it already holds
+ * them for this subject — `GenerateModal` is `v-if="open"`, so the picker
+ * remounts on every open and used to re-fetch both lists each time even though
+ * the workbench had just loaded them (fixes-v5 §05.4). The store is READ-ONLY
+ * here; we fall back to a direct fetch only when its cache is cold, and keep
+ * that result in local refs rather than writing it back.
+ *
+ * The picker has no "which space" concern — the space is the workbench you are
+ * in. When a material is open in the workbench, `defaultDocumentId` seeds the
+ * scope to that document ("study this doc"); `defaultFolderId` does the same
+ * for an open folder. The user can still widen either.
  */
 import { ref, watch, computed } from 'vue'
 import { foldersApi, documentsApi } from '@/api/services'
+import { useMaterialsStore } from '@/stores/materials'
 import type { Folder, DocumentInfo, StudyScope } from '@/types'
 import AppIcon from '@/components/ui/AppIcon.vue'
 
-const props = defineProps<{ subjectId: number; scope: StudyScope }>()
+const props = withDefaults(
+  defineProps<{
+    subjectId: number
+    scope: StudyScope
+    /** Preselect this document (the material open in the workbench). */
+    defaultDocumentId?: number | null
+    /** Preselect this folder, when no document is open. */
+    defaultFolderId?: number | null
+  }>(),
+  { defaultDocumentId: null, defaultFolderId: null },
+)
 const emit = defineEmits<{ 'update:scope': [value: StudyScope] }>()
 
 type ScopeKind = 'subject' | 'folder' | 'document'
 
+const materials = useMaterialsStore()
+
 const kind = ref<ScopeKind>('subject')
-const folders = ref<Folder[]>([])
-const documents = ref<DocumentInfo[]>([])
+/** Only populated when the materials cache is cold for this subject. */
+const fetchedFolders = ref<Folder[]>([])
+const fetchedDocuments = ref<DocumentInfo[]>([])
 const loading = ref(false)
 const error = ref('')
+
+/** The materials store's entry for this subject — a frozen empty until loaded. */
+const cached = computed(() => materials.materialsFor(props.subjectId))
+const folders = computed(() => (cached.value.loaded ? cached.value.folders : fetchedFolders.value))
+const documents = computed(() =>
+  cached.value.loaded ? cached.value.documents : fetchedDocuments.value,
+)
 
 // The document status field isn't in the base DocumentInfo type, so read it
 // loosely — the API includes it for tree status chips.
@@ -30,7 +62,13 @@ function docStatus(doc: DocumentInfo): string {
 
 const readyDocuments = computed(() => documents.value.filter((d) => docStatus(d) === 'completed'))
 
+/** Fetch only when the materials store has nothing for this subject. */
 async function load() {
+  if (cached.value.loaded) {
+    loading.value = false
+    error.value = ''
+    return
+  }
   loading.value = true
   error.value = ''
   try {
@@ -38,8 +76,8 @@ async function load() {
       foldersApi.listBySubject(props.subjectId),
       documentsApi.listBySubject(props.subjectId),
     ])
-    folders.value = f.folders
-    documents.value = d.documents
+    fetchedFolders.value = f.folders
+    fetchedDocuments.value = d.documents
   } catch {
     error.value = 'Could not load folders/documents for this space.'
   } finally {
@@ -47,10 +85,15 @@ async function load() {
   }
 }
 
+const selectedFolderId = ref<number | null>(null)
+const selectedDocumentId = ref<number | null>(null)
+
 watch(
-  () => props.subjectId,
-  () => {
-    kind.value = 'subject'
+  () => [props.subjectId, props.defaultDocumentId, props.defaultFolderId] as const,
+  ([, docId, folderId]) => {
+    selectedDocumentId.value = docId ?? null
+    selectedFolderId.value = docId != null ? null : (folderId ?? null)
+    kind.value = docId != null ? 'document' : selectedFolderId.value != null ? 'folder' : 'subject'
     emitScope()
     load()
   },
@@ -66,9 +109,6 @@ function emitScope() {
   }
   emit('update:scope', next)
 }
-
-const selectedFolderId = ref<number | null>(null)
-const selectedDocumentId = ref<number | null>(null)
 
 watch([kind, selectedFolderId, selectedDocumentId], emitScope)
 

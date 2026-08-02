@@ -34,6 +34,10 @@ _FORGOT_PASSWORD_MESSAGE = (
     "If an account exists for that email, a password reset link has been sent."
 )
 
+# Tolerance for `iat`/`exp` when verifying a Google ID token. Google's library
+# defaults to 0, which is unusable in practice — see the note at the call site.
+GOOGLE_CLOCK_SKEW_SECONDS = 10
+
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 @limiter.limit(REGISTER_RATE_LIMIT)
@@ -95,11 +99,19 @@ async def login_with_google(
         # verify_oauth2_token does blocking network I/O (fetches Google's certs),
         # so run it off the event loop. It raises ValueError on any verification
         # failure (bad signature, wrong audience, expired token).
+        #
+        # clock_skew_in_seconds defaults to 0, which rejects a token whose `iat`
+        # is even one second ahead of us ("Token used too early") — routine when
+        # the host clock drifts, and near-guaranteed inside a VM/WSL container
+        # whose clock lags after a suspend. The signature and audience checks are
+        # what actually secure this; a few seconds of leeway on the timestamps
+        # costs nothing against a ~1h token.
         idinfo = await asyncio.to_thread(
             id_token.verify_oauth2_token,
             payload.credential,
             google_requests.Request(),
             settings.google_client_id,
+            clock_skew_in_seconds=GOOGLE_CLOCK_SKEW_SECONDS,
         )
     except (ValueError, GoogleAuthError) as exc:
         logger.warning("Rejected Google credential: %s", exc)

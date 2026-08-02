@@ -1,55 +1,127 @@
 <script setup lang="ts">
 /**
- * SpaceTabs — the LEFT pane of the Space split: a Materials | Activity | About
- * tab strip over the three tab panes (PRODUCT §4.8). Extracted so it can be
- * placed BOTH inside the SplitPane (wide screens) and stacked (narrow screens)
- * without duplicating the tab markup.
+ * SpaceTabs — the RIGHT pane of the Space workbench: an
+ * Overview | Learn | Activity | About strip over the four panes
+ * (06-space-workbench §1). `?tab=` is the source of truth; SpacePage owns the
+ * query sync and passes the resolved tab down as `modelValue`.
  *
- * Materials stays mounted (v-show) so its folder expansion survives tab switches;
- * Activity mounts on demand (it fetches) and About is cheap.
+ * Learn stays mounted once visited (v-show) so a quiz attempt or review session
+ * survives a tab switch; Overview/Activity/About mount on demand (each fetches
+ * or is cheap enough to recreate).
+ *
+ * This component also PREFETCHES Learn's data (fixes-v5 §05.3). Nothing used to
+ * start until the tab was clicked, so the user paid the whole round trip after
+ * committing to it. We warm the study store on hover/focus of the Learn tab and
+ * once more on idle after the page settles; the store's freshness guard makes
+ * repeats free. The `learnMounted` latch below is untouched — we prefetch
+ * *data*, not UI, so the expensive component still mounts lazily.
  */
-import { computed } from 'vue'
+import { computed, ref, watch, onUnmounted } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import MaterialsTab from './MaterialsTab.vue'
+import { useStudyStore } from '@/stores/study'
+import OverviewTab from './OverviewTab.vue'
+import LearnTab from './LearnTab.vue'
 import ActivityTab from './ActivityTab.vue'
 import AboutTab from './AboutTab.vue'
-import type { DocumentInfo, Folder, Subject } from '@/types'
+import type { Subject } from '@/types'
 
-type Tab = 'materials' | 'activity' | 'about'
+/** The four workbench tabs — mirrors SpacePage's `SPACE_TABS`. */
+export type SpaceTab = 'overview' | 'learn' | 'activity' | 'about'
 
 const props = defineProps<{
-  modelValue: Tab
+  modelValue: SpaceTab
   subject: Subject
-  documents: DocumentInfo[]
-  folders: Folder[]
-  loading: boolean
-  loaded: boolean
-  activeDocumentId: number | null
-  canManage: boolean
+  /** Whether the caller may see the activity feed (owner or explicit member). */
   canViewActivity: boolean
-  retryingIds: Set<number>
+  /** Material open in the workbench — seeds Learn's generate scope. */
+  selectedDocumentId?: number | null
+  /**
+   * Folder open in the workbench — seeds Learn's generate scope when no
+   * document is selected. Optional hook for SpacePage: binding it is enough to
+   * make "study this folder" one click, no other wiring needed.
+   */
+  selectedFolderId?: number | null
 }>()
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', tab: Tab): void
-  (e: 'select', doc: DocumentInfo): void
-  (e: 'move', doc: DocumentInfo): void
-  (e: 'delete', doc: DocumentInfo): void
-  (e: 'reingest', doc: DocumentInfo): void
-  (e: 'upload'): void
-}>()
+const emit = defineEmits<{ (e: 'update:modelValue', tab: SpaceTab): void }>()
 
-const TABS: { id: Tab; label: string; icon: 'document' | 'clock' | 'user' }[] = [
-  { id: 'materials', label: 'Materials', icon: 'document' },
+const TABS: { id: SpaceTab; label: string; icon: 'compass' | 'graduation' | 'clock' | 'user' }[] = [
+  { id: 'overview', label: 'Overview', icon: 'compass' },
+  { id: 'learn', label: 'Learn', icon: 'graduation' },
   { id: 'activity', label: 'Activity', icon: 'clock' },
   { id: 'about', label: 'About', icon: 'user' },
 ]
 
+/** Learn is expensive to rebuild (attempts, review sessions) — keep it alive. */
+const learnMounted = ref(props.modelValue === 'learn')
+watch(
+  () => props.modelValue,
+  (tab) => {
+    if (tab === 'learn') learnMounted.value = true
+  },
+)
+
 const docCount = computed(() => props.subject.document_count)
+
+// --- Learn prefetch ---------------------------------------------------------
+const study = useStudyStore()
+
+/** Warm the study store. Freshness-guarded + in-flight-deduped by the store. */
+function prefetchLearn(): void {
+  study.loadAll(props.subject.id).catch(() => {})
+}
+
+/** Pointer/keyboard heading for the Learn tab — the cheapest possible signal. */
+function onTabIntent(tab: SpaceTab): void {
+  if (tab === 'learn') prefetchLearn()
+}
+
+/**
+ * Idle prefetch, so Learn is usually warm even for a user who never hovers.
+ * `requestIdleCallback` is unavailable in Safari and jsdom, hence the timeout.
+ */
+let idleId: number | null = null
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelIdlePrefetch(): void {
+  if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+    window.cancelIdleCallback(idleId)
+  }
+  idleId = null
+  if (idleTimer !== null) clearTimeout(idleTimer)
+  idleTimer = null
+}
+
+function scheduleIdlePrefetch(): void {
+  cancelIdlePrefetch()
+  if (typeof window.requestIdleCallback === 'function') {
+    idleId = window.requestIdleCallback(() => {
+      idleId = null
+      prefetchLearn()
+    })
+    return
+  }
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    prefetchLearn()
+  }, 1500)
+}
+
+watch(
+  () => props.subject.id,
+  () => {
+    // On Learn already? LearnTab's own load covers it — don't double-schedule.
+    if (props.modelValue === 'learn') cancelIdlePrefetch()
+    else scheduleIdlePrefetch()
+  },
+  { immediate: true },
+)
+
+onUnmounted(cancelIdlePrefetch)
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col">
+  <div class="flex h-full min-h-0 flex-col bg-surface">
     <!-- Tab strip -->
     <div class="flex shrink-0 items-center gap-1 border-b border-line px-2" role="tablist">
       <button
@@ -65,11 +137,13 @@ const docCount = computed(() => props.subject.document_count)
             : 'text-ink-muted hover:text-ink after:opacity-0'
         "
         @click="emit('update:modelValue', t.id)"
+        @mouseenter="onTabIntent(t.id)"
+        @focus="onTabIntent(t.id)"
       >
         <AppIcon :name="t.icon" class="h-4 w-4" />
         {{ t.label }}
         <span
-          v-if="t.id === 'materials' && docCount > 0"
+          v-if="t.id === 'overview' && docCount > 0"
           class="rounded-full bg-surface-strong px-1.5 text-xs font-semibold text-ink-soft"
         >
           {{ docCount }}
@@ -79,20 +153,18 @@ const docCount = computed(() => props.subject.document_count)
 
     <!-- Panels -->
     <div class="min-h-0 flex-1">
-      <MaterialsTab
-        v-show="modelValue === 'materials'"
-        :documents="documents"
-        :folders="folders"
-        :loading="loading"
-        :loaded="loaded"
-        :active-document-id="activeDocumentId"
-        :can-manage="canManage"
-        :retrying-ids="retryingIds"
-        @select="emit('select', $event)"
-        @move="emit('move', $event)"
-        @delete="emit('delete', $event)"
-        @reingest="emit('reingest', $event)"
-        @upload="emit('upload')"
+      <OverviewTab
+        v-if="modelValue === 'overview'"
+        :subject="subject"
+        :can-view-activity="canViewActivity"
+        @go="emit('update:modelValue', $event)"
+      />
+      <LearnTab
+        v-if="learnMounted"
+        v-show="modelValue === 'learn'"
+        :subject-id="subject.id"
+        :selected-document-id="selectedDocumentId ?? null"
+        :selected-folder-id="selectedFolderId ?? null"
       />
       <ActivityTab
         v-if="modelValue === 'activity'"

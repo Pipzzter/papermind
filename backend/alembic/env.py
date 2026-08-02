@@ -8,7 +8,18 @@ from sqlalchemy import engine_from_config, pool
 
 settings = get_settings()
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.database_url)
+
+# The app talks to Postgres over asyncpg, but ``run_migrations_online`` below
+# builds a *synchronous* engine (that is what Alembic's ``context.configure``
+# wants a plain DBAPI connection for). Handing it a ``postgresql+asyncpg://``
+# URL produced a driver that only works inside a greenlet, so every
+# ``alembic upgrade head`` died with ``MissingGreenlet`` before running a single
+# revision. Swap the driver to psycopg2 for the migration process only — same
+# database, same credentials, a blocking DBAPI Alembic can actually drive.
+config.set_main_option(
+    "sqlalchemy.url",
+    settings.database_url.replace("+asyncpg", "+psycopg2"),
+)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

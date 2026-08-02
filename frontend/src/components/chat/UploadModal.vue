@@ -6,22 +6,33 @@
  * an "Add material" CTA). Built on `<AppModal>`. Features:
  *  - drag-drop + file picker accepting PDF / Markdown / TXT / images;
  *  - a per-file list with live status (queued → uploading → done/failed);
- *  - an explicit visibility choice — "Only me" (default) / "Shared with everyone"
- *    — shown ONLY when the target space is public (in a private space every
- *    document is private, so the choice is hidden with a plain-language note);
- *  - a disambiguated 403 (missing Gemini key vs. no permission).
+ *  - an explicit visibility choice — "Members only" (default) / "Visible to
+ *    visitors" — shown ONLY when the target space is public (ORCHESTRATOR C2);
+ *  - a disambiguated 403 (no AI key at all vs. no permission);
+ *  - a per-upload provider choice (v4) sent as a multipart form field, so the
+ *    whole batch is ingested by the model the user picked. It renders nothing
+ *    unless the account actually has two providers to choose between.
  *
  * Uploads run through the materials store (which inserts each new `pending`
  * document into the tree cache and starts status polling), so the tree updates
  * itself; `uploaded` is emitted as a signal for any extra parent handling.
+ *
+ * On the visibility copy (fixes-v5 #9): this control used to offer "Only me" vs
+ * "Shared with everyone", and users correctly reported that the choice "makes no
+ * difference". It was the LABEL that was wrong, not the flag. `is_global` only
+ * decides whether a **non-member browsing a public space** sees the document;
+ * every member of the space sees every document either way. So "Only me" was
+ * simply false. The wording below is frozen in ORCHESTRATOR C2 and is shared
+ * verbatim with the per-document toggle in `DocumentRow`.
  */
 import { ref, computed } from 'vue'
 import { ApiError } from '@/api/client'
 import { useMaterialsStore } from '@/stores/materials'
 import { useToast } from '@/composables/useToast'
-import type { FileType } from '@/types'
+import type { AiProvider, FileType } from '@/types'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import ProviderPicker from '@/components/ui/ProviderPicker.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -58,12 +69,17 @@ interface PendingUpload {
 }
 
 const items = ref<PendingUpload[]>([])
-/** 'private' = Only me (default); 'shared' = visible to the community. */
-const visibility = ref<'private' | 'shared'>('private')
+/**
+ * 'members' (default) = `is_global: false`; 'visitors' = `is_global: true`.
+ * Named after what the flag actually controls — see the header note.
+ */
+const visibility = ref<'members' | 'visitors'>('members')
+/** Per-upload provider override; null = use the account default. */
+const provider = ref<AiProvider | null>(null)
 const dragOver = ref(false)
 const uploading = ref(false)
 const skippedNote = ref('')
-/** 403 disambiguation: missing Gemini key vs. lack of permission. */
+/** 403 disambiguation: no AI key at all vs. lack of permission. */
 const needsKey = ref(false)
 const permissionError = ref('')
 
@@ -138,7 +154,7 @@ async function startUpload() {
   permissionError.value = ''
 
   // is_global is only meaningful (and only honored server-side) in a public space.
-  const isGlobal = props.subjectIsGlobal && visibility.value === 'shared'
+  const isGlobal = props.subjectIsGlobal && visibility.value === 'visitors'
 
   for (const item of items.value) {
     if (item.state !== 'ready') continue
@@ -150,16 +166,19 @@ async function startUpload() {
         item.file,
         isGlobal,
         props.folderId ?? null,
+        provider.value,
       )
       item.state = 'done'
     } catch (err) {
       item.state = 'error'
       if (err instanceof ApiError && err.status === 403) {
         const detail = err.message || ''
-        // Disambiguate: a missing/undecryptable Gemini key vs. no permission.
-        if (/gemini|api key/i.test(detail)) {
+        // Disambiguate: no usable AI key vs. no permission. The backend's copy
+        // is "Add a Gemini or OpenAI API key in your profile to chat and
+        // upload." — "api key" is the stable part, the vendor names are not.
+        if (/gemini|openai|api key/i.test(detail)) {
           needsKey.value = true
-          item.error = 'Gemini API key required'
+          item.error = 'AI API key required'
         } else {
           permissionError.value = detail || 'You do not have permission to upload here.'
           item.error = permissionError.value
@@ -272,7 +291,8 @@ async function startUpload() {
         </li>
       </ul>
 
-      <!-- Visibility control: ONLY when the space is public (DECISIONS D2) -->
+      <!-- Visibility control: ONLY when the space is public. Wording frozen in
+           ORCHESTRATOR C2 — never "Private" or "Only me" for a document. -->
       <fieldset
         v-if="subjectIsGlobal"
         data-testid="visibility-control"
@@ -282,38 +302,48 @@ async function startUpload() {
           Who can see these?
         </legend>
         <label class="flex cursor-pointer items-start gap-2.5 rounded-lg p-2 hover:bg-surface-soft">
-          <input v-model="visibility" type="radio" value="private" class="mt-0.5" :disabled="uploading" />
+          <input v-model="visibility" type="radio" value="members" class="mt-0.5" :disabled="uploading" />
           <span class="min-w-0">
             <span class="flex items-center gap-1.5 text-sm font-medium text-ink">
-              <AppIcon name="lock" class="h-3.5 w-3.5 text-ink-soft" />
-              Only me
+              <AppIcon name="users" class="h-3.5 w-3.5 text-ink-soft" />
+              Members only
             </span>
-            <span class="text-xs text-ink-muted">Private to you and this space's members — not the community.</span>
+            <span class="text-xs text-ink-muted">Everyone who joins this space can see it.</span>
           </span>
         </label>
         <label class="flex cursor-pointer items-start gap-2.5 rounded-lg p-2 hover:bg-surface-soft">
-          <input v-model="visibility" type="radio" value="shared" class="mt-0.5" :disabled="uploading" />
+          <input v-model="visibility" type="radio" value="visitors" class="mt-0.5" :disabled="uploading" />
           <span class="min-w-0">
             <span class="flex items-center gap-1.5 text-sm font-medium text-ink">
               <AppIcon name="globe" class="h-3.5 w-3.5 text-accent-soft" />
-              Shared with everyone
+              Visible to visitors
             </span>
-            <span class="text-xs text-ink-muted">Anyone browsing this public space can read and chat these materials.</span>
+            <span class="text-xs text-ink-muted">
+              Anyone browsing this public space can see it, without joining.
+            </span>
           </span>
         </label>
       </fieldset>
 
-      <!-- Private space: no choice, just a note -->
+      <!-- Private space: no choice to make. The SPACE is private (that part is
+           true), so every material in it is members-only by construction. -->
       <p
         v-else
         data-testid="private-note"
         class="flex items-start gap-1.5 rounded-lg border border-line bg-surface-soft/40 px-3 py-2 text-xs text-ink-muted"
       >
         <AppIcon name="lock" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-soft" />
-        <span>Materials here are private to this space and its members.</span>
+        <span>This space is private, so materials are visible to its members only.</span>
       </p>
 
-      <!-- Missing Gemini key (403): prominent, actionable -->
+      <!-- Which model reads these files. Renders nothing with <2 providers. -->
+      <ProviderPicker
+        v-model="provider"
+        label="Process these with"
+        :disabled="uploading"
+      />
+
+      <!-- No AI key (403): prominent, actionable -->
       <div
         v-if="needsKey"
         class="rounded-lg border border-accent/50 bg-accent/10 px-3 py-2.5 text-xs text-accent-ink"
@@ -321,13 +351,18 @@ async function startUpload() {
         <div class="flex items-start gap-2">
           <AppIcon name="key" class="mt-0.5 h-4 w-4 shrink-0" />
           <div class="min-w-0 flex-1">
-            <p class="font-semibold text-ink">Gemini API key required</p>
-            <p class="mt-0.5 text-accent-ink/90">Uploading and processing materials needs a Gemini API key on your profile.</p>
+            <p class="font-semibold text-ink">AI API key required</p>
+            <p class="mt-0.5 text-accent-ink/90">
+              Uploading and processing materials needs an AI API key in your settings.
+            </p>
           </div>
         </div>
-        <RouterLink to="/profile" class="btn-primary mt-2.5 w-full justify-center px-3 py-2 text-xs">
+        <RouterLink
+          :to="{ name: 'settings' }"
+          class="btn-primary mt-2.5 w-full justify-center px-3 py-2 text-xs"
+        >
           <AppIcon name="key" class="h-3.5 w-3.5" />
-          Add your Gemini key
+          Add an AI key
         </RouterLink>
       </div>
 

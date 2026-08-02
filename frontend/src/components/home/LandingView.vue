@@ -143,7 +143,7 @@ const year = new Date().getFullYear()
             <!-- User question (right) -->
             <div class="flex justify-end">
               <p
-                class="max-w-[85%] rounded-2xl rounded-br-md bg-accent px-3.5 py-2 text-sm text-[#fff8f0]"
+                class="max-w-[85%] rounded-2xl rounded-br-md bg-accent px-3.5 py-2 text-sm text-on-accent"
               >
                 How does the rank–nullity theorem work?
               </p>
@@ -152,7 +152,7 @@ const year = new Date().getFullYear()
             <!-- Assistant answer (left) with a citation chip -->
             <div class="flex items-end gap-2">
               <span
-                class="pm-spark grid h-7 w-7 shrink-0 place-items-center rounded-full text-[#fff8f0]"
+                class="pm-spark grid h-7 w-7 shrink-0 place-items-center rounded-full text-on-accent"
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -181,7 +181,7 @@ const year = new Date().getFullYear()
           >
             <span class="text-sm text-ink-faint">Ask about your materials…</span>
             <span
-              class="ml-auto grid h-7 w-7 place-items-center rounded-lg bg-accent text-[#fff8f0]"
+              class="ml-auto grid h-7 w-7 place-items-center rounded-lg bg-accent text-on-accent"
             >
               <AppIcon name="send" class="h-4 w-4" />
             </span>

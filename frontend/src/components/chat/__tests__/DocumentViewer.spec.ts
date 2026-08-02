@@ -105,3 +105,32 @@ describe('DocumentViewer — renders by file_type (DECISIONS D7)', () => {
     expect(documentsApi.getPageImageObjectUrl).not.toHaveBeenCalled()
   })
 })
+
+/**
+ * fixes-v5 #3(c), the image-viewer half of the same bug as PdfViewerPane's
+ * skeleton: `aspect-[3/4] h-full w-auto` inside a `min-h-full` flex parent
+ * collapsed to 0x0, so the pane looked blank while the blob downloaded.
+ * jsdom computes no layout, hence the assertion is on the declared box.
+ */
+describe('DocumentViewer — the image placeholder has a real box', () => {
+  function px(value: string): number {
+    const m = /^([\d.]+)(px|rem)$/.exec(value.trim())
+    return m ? parseFloat(m[1]) * (m[2] === 'rem' ? 16 : 1) : 0
+  }
+
+  it('is not 0x0 while the image blob loads', async () => {
+    // Never resolves: the placeholder branch stays on screen.
+    ;(documentsApi.getFileObjectUrl as ReturnType<typeof vi.fn>).mockReturnValue(
+      new Promise(() => {}),
+    )
+    const wrapper = mountViewer(makeDoc('image'))
+    await flushPromises()
+
+    const skeleton = wrapper.get('[data-testid="image-skeleton"]').element as HTMLElement
+    expect(px(skeleton.style.width)).toBeGreaterThan(0)
+    expect(px(skeleton.style.minHeight)).toBeGreaterThan(0)
+    expect(skeleton.style.maxWidth).toBe('100%')
+    expect(skeleton.style.getPropertyValue('aspect-ratio').replace(/\s/g, '')).toBe('3/4')
+    expect(skeleton.className).not.toContain('h-full')
+  })
+})

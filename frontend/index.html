@@ -2,11 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8">
-    <!-- Theme (Paper & Ink) FOUC guard: apply the persisted/system theme to
-         <html> before the app paints so there is no light->dark flash. Keep in
-         sync with composables/useTheme.ts (localStorage key `papermind_theme`). -->
+    <!-- Theme (Paper & Ink) FOUC guard: apply the stored theme to <html> before
+         the app paints so there is no light->dark flash. v4: the preference is
+         "light" | "dark" only — anything else (absent, or a legacy "system")
+         falls back to prefers-color-scheme ONCE, exactly like useTheme.ts does
+         before it persists the concrete value (key `papermind_theme`). -->
     <script>try{var t=localStorage.getItem("papermind_theme");
-if(t==="dark"||((!t||t==="system")&&matchMedia("(prefers-color-scheme: dark)").matches))
+if(t==="dark"||(t!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))
 document.documentElement.dataset.theme="dark"}catch(e){}</script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="icon" href="/favicon.ico">

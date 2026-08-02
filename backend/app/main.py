@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from app.api.v1.routers import api_router
@@ -11,6 +12,7 @@ from app.services.ingestion.queue import (
     start_ingestion_queue,
     stop_ingestion_queue,
 )
+from app.services.ingestion.reembed import run_startup_backfill
 from fastapi import FastAPI
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -42,10 +44,25 @@ async def lifespan(_app: FastAPI):
             "migrations and restart to enable it.",
             exc_info=True,
         )
+    # Backfill embeddings for chunks left without a vector — notably every
+    # document ingested before the switch to OpenAI embeddings, whose Gemini-era
+    # vectors the a1c4e7b2f905 migration cleared (vectors from different models
+    # are not comparable). Fire-and-forget: a large corpus takes a while and this
+    # must never delay readiness. ``run_startup_backfill`` swallows its own
+    # errors, so nothing here can crash the app.
+    backfill_task = asyncio.create_task(run_startup_backfill())
+
     try:
         yield
     finally:
-        # Shutdown: drain in-flight/queued ingestion jobs and stop workers.
+        # Shutdown: stop the backfill if it is still running. It is resumable —
+        # only rows with a NULL embedding are ever selected — so cancelling
+        # mid-run just means the next boot picks up the remainder.
+        backfill_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await backfill_task
+
+        # Drain in-flight/queued ingestion jobs and stop workers.
         try:
             await stop_ingestion_queue()
         except Exception:  # noqa: BLE001 - shutdown must stay quiet

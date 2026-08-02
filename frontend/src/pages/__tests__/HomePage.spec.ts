@@ -7,7 +7,7 @@ import HomePage from '../HomePage.vue'
 // Stub the two branch views so the test asserts the SWITCH, not their internals.
 const stubs = {
   LandingView: { template: '<div class="stub-landing" />' },
-  DashboardView: { template: '<div class="stub-dashboard" />' },
+  ProfileHomePage: { template: '<div class="stub-profile-home" />' },
 }
 
 beforeEach(() => {
@@ -19,14 +19,14 @@ describe('HomePage switcher (DECISIONS D7)', () => {
   it('renders the guest LandingView when unauthenticated', () => {
     const wrapper = mount(HomePage, { global: { stubs } })
     expect(wrapper.find('.stub-landing').exists()).toBe(true)
-    expect(wrapper.find('.stub-dashboard').exists()).toBe(false)
+    expect(wrapper.find('.stub-profile-home').exists()).toBe(false)
   })
 
-  it('renders the DashboardView (Session 5 authed branch) when authenticated', () => {
+  it('renders the ProfileHomePage (v4 authed branch) when authenticated', () => {
     // A token is all `isAuthenticated` needs.
     useAuthStore().token = 'header.payload.signature'
     const wrapper = mount(HomePage, { global: { stubs } })
-    expect(wrapper.find('.stub-dashboard').exists()).toBe(true)
+    expect(wrapper.find('.stub-profile-home').exists()).toBe(true)
     expect(wrapper.find('.stub-landing').exists()).toBe(false)
   })
 })

@@ -3,6 +3,12 @@ RAG Retriever
 ==============
 Hybrid search: vector similarity (pgvector) + BM25 keyword matching (tsvector).
 Results combined via Reciprocal Rank Fusion (RRF).
+
+The query embedding comes from :mod:`app.services.ingestion.embedder`, which
+always runs on the **server's** OpenAI key — never a per-user key and never the
+provider the user picked for chat. A query must be embedded by the same model
+that embedded the documents or cosine distance is meaningless, so there is no
+provider choice to make here and this class takes no API key at all.
 """
 
 import asyncio
@@ -62,7 +68,6 @@ class HybridRetriever:
         top_k: int = 5,
         candidate_pool: int = 20,
         document_ids: Optional[list[int]] = None,
-        api_key: Optional[str] = None,
     ) -> list[RetrievalResult]:
         """
         Hybrid search for relevant chunks.
@@ -86,11 +91,10 @@ class HybridRetriever:
         if document_ids is not None and len(document_ids) == 0:
             return []
 
-        # 1. Embed the query via the Gemini API (RETRIEVAL_QUERY task type). The
+        # 1. Embed the query on the server's OpenAI key — the same model that
+        # embedded the chunks, which is what makes the vectors comparable. The
         # blocking HTTP call is offloaded to a thread so it doesn't stall the loop.
-        query_embedding = await asyncio.to_thread(
-            self.embedder.embed_text, query, api_key
-        )
+        query_embedding = await asyncio.to_thread(self.embedder.embed_text, query)
 
         # 2. Vector similarity search
         vector_results = await self._vector_search(
@@ -116,7 +120,15 @@ class HybridRetriever:
         limit: int,
         document_ids: Optional[list[int]] = None,
     ) -> list[tuple[int, float]]:
-        """Cosine similarity search via pgvector."""
+        """Cosine similarity search via pgvector.
+
+        ``document_ids`` follows the ``None``-vs-``[]`` rule documented on
+        :meth:`search`: ``None`` = no filter, a list (INCLUDING an empty one) =
+        restrict to exactly those ids. The test is ``is not None`` and not a
+        truthiness check on purpose — ``if document_ids:`` treats ``[]`` as "no
+        filter" and would quietly widen a scope that resolved to nothing back to
+        the whole subject, leaking every document in it.
+        """
         embedding_str = "[" + ",".join(str(x) for x in query_embedding) + "]"
 
         params: dict = {
@@ -125,19 +137,19 @@ class HybridRetriever:
             "limit": limit,
         }
         doc_filter = ""
-        if document_ids:
+        if document_ids is not None:
             doc_filter = "AND d.id = ANY(:document_ids)"
             params["document_ids"] = document_ids
 
         result = await session.execute(
             text(f"""
-                SELECT dc.id, 1 - (dc.embedding <=> :embedding::vector) AS similarity
+                SELECT dc.id, 1 - (dc.embedding <=> CAST(:embedding AS vector)) AS similarity
                 FROM document_chunks dc
                 JOIN documents d ON dc.document_id = d.id
                 WHERE d.subject_id = :subject_id
                 {doc_filter}
                 AND dc.embedding IS NOT NULL
-                ORDER BY dc.embedding <=> :embedding::vector
+                ORDER BY dc.embedding <=> CAST(:embedding AS vector)
                 LIMIT :limit
             """),
             params,
@@ -160,6 +172,10 @@ class HybridRetriever:
         error on characters like ``'``, ``(``, ``!`` or ``:``. The text-search
         config (``'simple'``) must match the one used to build ``search_vector``
         during ingestion (see ``IngestionPipeline``), or recall breaks.
+
+        ``document_ids`` uses the same ``is not None`` rule as
+        :meth:`_vector_search` — see the note there for why ``[]`` must NOT be
+        read as "unfiltered".
         """
         params: dict = {
             "query": query,
@@ -167,7 +183,7 @@ class HybridRetriever:
             "limit": limit,
         }
         doc_filter = ""
-        if document_ids:
+        if document_ids is not None:
             doc_filter = "AND d.id = ANY(:document_ids)"
             params["document_ids"] = document_ids
 

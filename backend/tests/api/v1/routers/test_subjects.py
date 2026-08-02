@@ -4,11 +4,14 @@ rows + removes the subject's on-disk files.
 """
 
 import pytest
+from app.models.activity_event import ActivityEvent
 from app.models.conversation import Conversation
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.folder import Folder
+from app.models.study import FlashcardDeck, Quiz, StudyGuide
 from app.models.subject import Subject
+from app.models.subject_invite import SubjectInvite
 from app.models.subject_member import SubjectMember
 from app.models.user import User
 from fastapi import status
@@ -173,9 +176,11 @@ async def test_public_list_returns_correct_counts(
     db_session.add(SubjectMember(subject_id=populated.id, user_id=member_id))
     await db_session.commit()
 
-    # As the member: 2 docs, 1 member, not owner, subscribed.
+    # As the member: 2 docs, 1 member, not owner, subscribed. ``exclude_mine``
+    # is off throughout: this test is about the counts, and discovery hides
+    # owned/joined spaces by default.
     resp = await async_client.get(
-        "/api/v1/subjects/public",
+        "/api/v1/subjects/public?exclude_mine=false",
         headers={"Authorization": f"Bearer {member_token}"},
     )
     assert resp.status_code == status.HTTP_200_OK, resp.text
@@ -191,7 +196,7 @@ async def test_public_list_returns_correct_counts(
 
     # As the owner: same counts, is_owner true, is_subscribed forced false.
     resp_owner = await async_client.get(
-        "/api/v1/subjects/public",
+        "/api/v1/subjects/public?exclude_mine=false",
         headers={"Authorization": f"Bearer {owner_token}"},
     )
     owner_by_slug = {s["slug"]: s for s in resp_owner.json()["subjects"]}
@@ -280,7 +285,11 @@ async def test_owner_username_in_public_list(async_client: AsyncClient):
         json={"name": "Astro", "slug": "astro", "is_global": True},
         headers=headers,
     )
-    listed = await async_client.get("/api/v1/subjects/public", headers=headers)
+    # The publisher owns this space, so discovery hides it unless exclude_mine
+    # is switched off.
+    listed = await async_client.get(
+        "/api/v1/subjects/public?exclude_mine=false", headers=headers
+    )
     by_slug = {s["slug"]: s for s in listed.json()["subjects"]}
     assert by_slug["astro"]["owner_username"] == "publisher"
 
@@ -349,6 +358,33 @@ async def test_delete_subject_cascades_and_removes_files(
     db_session.add_all([chunk, conversation])
     await db_session.commit()
 
+    # Everything else that hangs off a space, none of which this test used to
+    # cover: a member, an activity row, an invite link, and one of each private
+    # study artifact (which belong to the *member*, not the owner — deleting a
+    # space really does destroy other people's work).
+    member = User(email="cascade-member@sub.com", hashed_password="x")
+    db_session.add(member)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            SubjectMember(subject_id=subject.id, user_id=member.id),
+            ActivityEvent(
+                subject_id=subject.id,
+                actor_user_id=owner_id,
+                event_type="space_created",
+            ),
+            SubjectInvite(
+                subject_id=subject.id,
+                token="cascade-invite-token",
+                created_by_user_id=owner_id,
+            ),
+            StudyGuide(user_id=member.id, subject_id=subject.id, title="g"),
+            Quiz(user_id=member.id, subject_id=subject.id, title="q"),
+            FlashcardDeck(user_id=member.id, subject_id=subject.id, name="d"),
+        ]
+    )
+    await db_session.commit()
+
     subject_id = subject.id
     doc_id = doc.id
 
@@ -390,6 +426,25 @@ async def test_delete_subject_cascades_and_removes_files(
             .where(Folder.subject_id == subject_id)
         )
     ).scalar() == 0
+
+    # ORM delete-orphan (members) + DB ON DELETE CASCADE (events, invites, and
+    # all three study artifacts). Nothing may be left pointing at a dead space.
+    for model in (
+        SubjectMember,
+        ActivityEvent,
+        SubjectInvite,
+        StudyGuide,
+        Quiz,
+        FlashcardDeck,
+    ):
+        remaining = (
+            await db_session.execute(
+                select(func.count())
+                .select_from(model)
+                .where(model.subject_id == subject_id)
+            )
+        ).scalar()
+        assert remaining == 0, f"{model.__tablename__} rows orphaned by space delete"
 
     # On-disk directory removed.
     assert not subject_dir.exists()

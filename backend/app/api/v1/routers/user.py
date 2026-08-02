@@ -1,9 +1,22 @@
-"""Users / profile API router — current-user profile and Gemini key management.
+"""Users / profile API router — current-user profile and AI key management.
 
 All routes here require authentication.
+
+AI keys (Session: OpenAI support)
+=================================
+A user may store a key for **each** provider and pick which one runs their
+requests. The generic routes are the real implementation::
+
+    PUT    /users/me/ai-keys/{provider}   validate live, then store encrypted
+    GET    /users/me/ai-keys/{provider}   owner-only plaintext reveal (D5)
+    DELETE /users/me/ai-keys/{provider}   remove (and re-point the preference)
+    PUT    /users/me/ai-provider          set the default provider
+
+The older ``/users/me/gemini-key`` trio is kept verbatim as a thin delegate:
+shipped frontends call it, and a URL is a contract. Nothing here re-implements
+provider resolution — that lives in ``services/agents/providers/orchestrator.py``.
 """
 
-import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -12,21 +25,30 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentAdmin, CurrentUser
-from app.core.security import decrypt_secret, encrypt_secret
+from app.core.security import encrypt_secret
 from app.db.session import get_session
 from app.models.document import Document
 from app.models.subject import Subject
 from app.models.user import User
 from app.schemas.profile import ProfileStats, PublicProfile
 from app.schemas.user import (
-    GeminiKeyReveal,
-    GeminiKeyStatus,
-    GeminiKeyUpdate,
+    AIKeyReveal,
+    AIKeyStatus,
+    AIKeyUpdate,
+    AIProviderUpdate,
     UsernameAvailability,
     UsernameUpdate,
     UserProfile,
     UserProfileUpdate,
     UserSummary,
+)
+from app.services.agents.providers import (
+    PROVIDER_LABELS,
+    AIProvider,
+    available_providers,
+    default_provider,
+    get_user_key,
+    validate_key,
 )
 from app.services.profile import GITHUB_ERROR_DETAIL, GithubUrlError, normalize_github_url
 from app.services.username import (
@@ -40,32 +62,45 @@ from app.services.username import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# How long to wait when validating a submitted Gemini key (milliseconds).
-_GEMINI_VALIDATE_TIMEOUT_MS = 5000
+#: Which ``User`` column stores each provider's encrypted key. Mirrors the
+#: orchestrator's read-side map; this router is the only *writer*, so it keeps
+#: its own copy rather than reaching into another module's private name.
+_KEY_COLUMNS: dict[AIProvider, str] = {
+    AIProvider.GEMINI: "gemini_api_key_encrypted",
+    AIProvider.OPENAI: "openai_api_key_encrypted",
+}
 
 
-def _validate_gemini_key_sync(api_key: str) -> None:
-    """Make one cheap Gemini call to verify the key works; raise on failure.
+def _require_known_provider(provider: str) -> AIProvider:
+    """Parse a ``{provider}`` path segment, or raise 422.
 
-    Uses the official ``google-genai`` client directly (a lightweight
-    ``models.list`` call) with a short HTTP timeout. Any error (bad key, network,
-    timeout) is surfaced to the caller, which maps it to a 422. Runs synchronously
-    — call it via ``asyncio.to_thread`` so the event loop is not blocked.
+    422 (not 404) because the failure is a bad *value* in an otherwise valid
+    request — the same status the body-level ``Literal`` would produce — and a
+    404 here would read as "no such user route", which is misleading.
     """
-    from google import genai
-    from google.genai import types
+    parsed = AIProvider.parse(provider)
+    if parsed is None:
+        known = ", ".join(p.value for p in AIProvider)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown AI provider '{provider}'. Choose one of: {known}.",
+        )
+    return parsed
 
-    client = genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(timeout=_GEMINI_VALIDATE_TIMEOUT_MS),
+
+def _key_status(user: User, provider: AIProvider) -> AIKeyStatus:
+    """Build the post-write/delete key-state response for ``user``."""
+    return AIKeyStatus(
+        provider=provider.value,
+        has_key=bool(getattr(user, _KEY_COLUMNS[provider], None)),
+        has_gemini_key=bool(user.gemini_api_key_encrypted),
+        has_openai_key=bool(user.openai_api_key_encrypted),
     )
-    # ``list`` returns a lazy pager; force at least one page so an invalid key
-    # actually raises here rather than on first real use.
-    next(iter(client.models.list()), None)
 
 
 def _profile(user: User) -> UserProfile:
     """Build the profile response for ``user`` (single source of shape)."""
+    effective = default_provider(user)
     return UserProfile(
         id=user.id,
         email=user.email,
@@ -75,13 +110,18 @@ def _profile(user: User) -> UserProfile:
         bio=user.bio,
         github_url=user.github_url,
         has_gemini_key=bool(user.gemini_api_key_encrypted),
+        has_openai_key=bool(user.openai_api_key_encrypted),
+        # The EFFECTIVE default, not the raw column: a preference whose key was
+        # deleted must never be echoed back as if it still applied.
+        ai_provider=effective.value if effective else None,
+        available_providers=[p.value for p in available_providers(user)],
         is_admin=bool(user.is_admin),
     )
 
 
 @router.get("/me", response_model=UserProfile)
 async def get_me(user: CurrentUser) -> UserProfile:
-    """Return the authenticated user's profile + whether a Gemini key is set."""
+    """Return the authenticated user's profile + their AI key/provider state."""
     return _profile(user)
 
 
@@ -178,50 +218,146 @@ async def set_username(
     return _profile(user)
 
 
-@router.put("/me/gemini-key", response_model=GeminiKeyStatus)
-async def set_gemini_key(
-    payload: GeminiKeyUpdate,
+@router.put("/me/ai-keys/{provider}", response_model=AIKeyStatus)
+async def set_ai_key(
+    provider: str,
+    payload: AIKeyUpdate,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
-) -> GeminiKeyStatus:
-    """Validate then store (encrypted) the caller's Gemini API key.
+) -> AIKeyStatus:
+    """Validate then store (encrypted) the caller's key for ``provider``.
 
-    The key is checked against the Gemini API before being saved; an invalid or
-    unreachable key is rejected with 422 so a broken key is never persisted.
+    The key is checked **live** against that provider before being saved (one
+    cheap ``models.list`` call), so a typo is caught here rather than surfacing
+    as a mystery failure on the user's first chat. An invalid or unreachable key
+    is a 422 naming the provider, and nothing is persisted. An unknown
+    ``provider`` is also a 422 (see ``_require_known_provider``).
+
+    Storing a key does NOT change the user's default provider: that is an
+    explicit choice via ``PUT /users/me/ai-provider``. The orchestrator already
+    falls back to whatever single key exists, so the first key a user adds
+    becomes their effective default without any preference being written.
     """
+    resolved = _require_known_provider(provider)
+    label = PROVIDER_LABELS[resolved]
+
     try:
-        await asyncio.to_thread(_validate_gemini_key_sync, payload.api_key)
+        await validate_key(resolved, payload.api_key)
     except Exception as exc:  # noqa: BLE001 - any client/network error => reject
-        logger.info("Rejected invalid Gemini key for user_id=%s: %s", user.id, exc)
+        # NEVER log the submitted key itself — only the provider + the error.
+        logger.info(
+            "Rejected invalid %s key for user_id=%s: %s", resolved.value, user.id, exc
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=(
-                "Could not validate the provided Gemini API key. Check the key "
+                f"Could not validate the provided {label} API key. Check the key "
                 "and try again."
             ),
         ) from exc
 
-    user.gemini_api_key_encrypted = encrypt_secret(payload.api_key)
+    setattr(user, _KEY_COLUMNS[resolved], encrypt_secret(payload.api_key))
     session.add(user)
     await session.commit()
-    logger.info("Stored Gemini key for user_id=%s", user.id)
-    return GeminiKeyStatus(has_gemini_key=True)
+    logger.info("Stored %s key for user_id=%s", resolved.value, user.id)
+    return _key_status(user, resolved)
 
 
-@router.get("/me/gemini-key", response_model=GeminiKeyReveal)
-async def reveal_gemini_key(user: CurrentUser) -> GeminiKeyReveal:
-    """Return the caller's own Gemini API key in plaintext (owner-only reveal).
+@router.get("/me/ai-keys/{provider}", response_model=AIKeyReveal)
+async def reveal_ai_key(provider: str, user: CurrentUser) -> AIKeyReveal:
+    """Return the caller's own key for ``provider`` in plaintext (owner-only).
 
-    The key is stored under a reversible Fernet cipher, so its owner can reveal
-    it on demand over this authenticated channel (DECISIONS D5) — the settings
+    Keys are stored under a reversible Fernet cipher, so their owner can reveal
+    them on demand over this authenticated channel (DECISIONS D5) — the settings
     page uses this for the show/hide eye toggle. Returns ``null`` when no key is
     set, or when a rotated ENCRYPTION_KEY made the stored value undecryptable
-    (``decrypt_secret`` returns None rather than raising). The plaintext is
+    (``get_user_key`` returns None rather than raising). The plaintext is
     NEVER logged.
     """
-    encrypted = user.gemini_api_key_encrypted
-    api_key = decrypt_secret(encrypted) if encrypted else None
-    return GeminiKeyReveal(api_key=api_key)
+    resolved = _require_known_provider(provider)
+    return AIKeyReveal(api_key=get_user_key(user, resolved))
+
+
+@router.delete("/me/ai-keys/{provider}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_ai_key(
+    provider: str,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    """Remove the caller's stored key for ``provider`` (204, idempotent).
+
+    If the removed provider was also the stored default, the preference is
+    re-pointed at a remaining key (or cleared when none is left) **in the same
+    transaction**. The orchestrator already ignores a dangling preference, but
+    leaving one behind would make ``GET /users/me`` and the database disagree,
+    and would silently resurrect the old default if that key were re-added.
+    """
+    resolved = _require_known_provider(provider)
+    setattr(user, _KEY_COLUMNS[resolved], None)
+
+    if AIProvider.parse(user.ai_provider) is resolved:
+        # Recomputed AFTER clearing the column, so it can't pick the dead one.
+        remaining = available_providers(user)
+        user.ai_provider = remaining[0].value if remaining else None
+
+    session.add(user)
+    await session.commit()
+    logger.info("Removed %s key for user_id=%s", resolved.value, user.id)
+
+
+@router.put("/me/ai-provider", response_model=UserProfile)
+async def set_ai_provider(
+    payload: AIProviderUpdate,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+) -> UserProfile:
+    """Set which provider runs the caller's requests by default.
+
+    422 when the caller holds no key for that provider: a preference we cannot
+    honor is worse than none, because the orchestrator would silently fall back
+    to the other model and the user would never learn their pick did nothing.
+    Returns the full profile so the client refreshes ``ai_provider`` /
+    ``available_providers`` from one response.
+    """
+    # The Literal on AIProviderUpdate already rejected anything unparseable.
+    resolved = AIProvider.parse(payload.provider)
+    if resolved not in available_providers(user):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"No {PROVIDER_LABELS[resolved]} API key is set on your profile. "
+                "Add one before making it your default."
+            ),
+        )
+
+    user.ai_provider = resolved.value
+    session.add(user)
+    await session.commit()
+    logger.info("Set default AI provider=%s for user_id=%s", resolved.value, user.id)
+    return _profile(user)
+
+
+# --------------------------------------------------------------------------- #
+# Back-compat: the Gemini-only routes that predate multi-provider support.
+# Shipped frontends still call these, so they delegate to the generic handlers
+# above rather than duplicating validation/storage logic. Their responses are
+# unchanged (``AIKeyStatus`` still carries ``has_gemini_key``; ``AIKeyReveal`` is
+# still ``{"api_key": ...}``).
+# --------------------------------------------------------------------------- #
+@router.put("/me/gemini-key", response_model=AIKeyStatus)
+async def set_gemini_key(
+    payload: AIKeyUpdate,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+) -> AIKeyStatus:
+    """Validate then store (encrypted) the caller's Gemini API key."""
+    return await set_ai_key(AIProvider.GEMINI.value, payload, user, session)
+
+
+@router.get("/me/gemini-key", response_model=AIKeyReveal)
+async def reveal_gemini_key(user: CurrentUser) -> AIKeyReveal:
+    """Return the caller's own Gemini API key in plaintext (owner-only reveal)."""
+    return await reveal_ai_key(AIProvider.GEMINI.value, user)
 
 
 @router.delete("/me/gemini-key", status_code=status.HTTP_204_NO_CONTENT)
@@ -230,10 +366,7 @@ async def delete_gemini_key(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     """Remove the caller's stored Gemini API key."""
-    user.gemini_api_key_encrypted = None
-    session.add(user)
-    await session.commit()
-    logger.info("Removed Gemini key for user_id=%s", user.id)
+    await delete_ai_key(AIProvider.GEMINI.value, user, session)
 
 
 @router.get("/", response_model=list[UserSummary])

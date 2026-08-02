@@ -16,7 +16,7 @@
 import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
 import { subjectsApi, documentsApi, foldersApi } from '@/api/services'
-import type { Subject, DocumentInfo, Folder, DocumentStatus } from '@/types'
+import type { AiProvider, Subject, DocumentInfo, Folder, DocumentStatus } from '@/types'
 
 /** Ingestion states that are still in progress (worth polling). */
 const ACTIVE_STATUSES: readonly DocumentStatus[] = ['pending', 'processing']
@@ -235,19 +235,24 @@ export const useMaterialsStore = defineStore('materials', () => {
   }
 
   /**
-   * Upload a PDF into a subject (optionally a folder). Ingestion now runs in the
-   * background: upload returns 202 with the document in `pending`. We insert that
-   * document into the cache IMMEDIATELY (so its status chip appears at once) and
-   * kick off status polling. Caller handles 403 (missing Gemini key). Returns the
-   * created document so the caller can react (e.g. surface partial-failure).
+   * Upload a document into a subject (optionally a folder). Ingestion runs in
+   * the background: upload returns 202 with the document in `pending`. We insert
+   * that document into the cache IMMEDIATELY (so its status chip appears at
+   * once) and kick off status polling. Caller handles 403 (no AI key at all).
+   * Returns the created document so the caller can react (e.g. partial-failure).
+   *
+   * `provider` picks which AI provider runs ingestion for this upload; null uses
+   * the account default. The request is multipart, so it travels as a form field
+   * rather than JSON (see documentsApi.upload).
    */
   async function uploadDocument(
     subjectId: number,
     file: File,
     isGlobal: boolean,
     folderId: number | null,
+    provider: AiProvider | null = null,
   ): Promise<DocumentInfo> {
-    const doc = await documentsApi.upload(subjectId, file, isGlobal, folderId)
+    const doc = await documentsApi.upload(subjectId, file, isGlobal, folderId, provider)
     const e = entry(subjectId)
     // Insert (or replace) the new document without blowing away the tree.
     const idx = e.documents.findIndex((d) => d.id === doc.id)

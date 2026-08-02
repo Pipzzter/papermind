@@ -151,7 +151,7 @@ describe('JoinPage', () => {
     expect(w.text()).toContain('This invite link is not valid.')
   })
 
-  it('falls back to /library when the accepted space owner has no handle', async () => {
+  it('falls back to Home when the accepted space owner has no handle', async () => {
     h.authed = true
     h.preview.mockResolvedValue(previewObj({ already_member: false }))
     h.accept.mockResolvedValue({
@@ -165,6 +165,8 @@ describe('JoinPage', () => {
     await flushPromises()
     await w.findAll('button').find((b) => b.text().includes('Join space'))!.trigger('click')
     await flushPromises()
-    expect(h.replace).toHaveBeenCalledWith('/library')
+    // Not Discover: it queries with `exclude_mine`, so the space just joined
+    // would be missing from the list the user lands on (v5 integration).
+    expect(h.replace).toHaveBeenCalledWith({ name: 'home' })
   })
 })

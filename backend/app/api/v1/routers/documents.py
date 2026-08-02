@@ -1,13 +1,32 @@
-"""Documents API router — upload, list, serve PDFs/page images (auth-protected)."""
+"""Documents API router — upload, list, serve PDFs/page images (auth-protected).
+
+Ingestion is queued, not inline: the upload/re-ingest endpoints resolve the
+caller's AI provider + key up front and hand **both** to the job, so the
+background worker runs on exactly the model the request asked for even if the
+user changes their default while the job waits. Only the *generation* step
+(vision chunking) uses that key — embeddings always run on the server's OpenAI
+key so every vector in the index stays comparable.
+"""
 
 import asyncio
 import codecs
 import logging
 import uuid
 from pathlib import Path
+from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,18 +38,20 @@ from app.models.folder import Folder
 from app.models.user import User
 from app.schemas.document import (
     DocumentListResponse,
-    DocumentMoveRequest,
     DocumentResponse,
+    DocumentUpdateRequest,
     IngestionStatusResponse,
 )
-from app.schemas.user import UserRef
+from app.schemas.user import AIProviderName, UserRef
 from app.services.access import (
+    ensure_can_edit_document_visibility,
     ensure_can_set_global,
+    get_subject_or_404,
     require_document_access,
     require_document_fetch_access,
     require_document_owner,
     require_subject_access,
-    require_user_gemini_key,
+    require_user_ai_credentials,
     visible_document_ids,
 )
 from app.services.activity import record_activity
@@ -65,6 +86,19 @@ _EXT_TO_FILE_TYPE = {
 _UNSUPPORTED_TYPE_DETAIL = (
     "Unsupported file type. Allowed: PDF, Markdown, TXT, PNG, JPG, WebP"
 )
+
+
+class ReingestRequest(BaseModel):
+    """Optional body for ``POST /documents/{id}/reingest``.
+
+    Only carries the AI provider override, which is why it lives here rather
+    than in ``schemas/document.py``: re-ingest has no other input, and the
+    endpoint must stay callable with **no body at all** (that is how every
+    existing client calls it).
+    """
+
+    provider: Optional[AIProviderName] = None
+
 
 #: Per-format leading magic bytes for binary uploads. Text/markdown are absent
 #: here — they are validated by UTF-8 decodability instead (see below).
@@ -285,12 +319,17 @@ async def upload_document(
     file: UploadFile = File(...),
     is_global: bool = Form(False),
     folder_id: int | None = Form(None),
+    provider: Optional[AIProviderName] = Form(None),
     session: AsyncSession = Depends(get_session),
 ):
     """
     Upload a document (PDF, Markdown, TXT, or image) and queue it for ingestion.
 
-    Requires the subject to be accessible AND the caller to have a Gemini key.
+    Requires the subject to be accessible AND the caller to have a usable AI key
+    (403 without one). ``provider`` is an optional multipart field naming which
+    model should chunk this document; a provider the caller has no key for is a
+    **422** rather than a silent fallback. Omitted -> their default provider.
+
     Returns **202 Accepted** with the created ``DocumentResponse`` (status
     ``pending``) immediately; the per-format ingestion pipeline runs in a
     background worker. Poll ``GET /documents/{id}/status``. Optionally drops the
@@ -311,9 +350,10 @@ async def upload_document(
     """
     settings = get_settings()
 
-    # Enforce subject access and per-user Gemini key before doing any work.
+    # Enforce subject access and resolve the AI provider/key before doing any
+    # work — a 403/422 here must cost neither a disk write nor a queue slot.
     subject = await require_subject_access(session, subject_id=subject_id, user=user)
-    user_api_key = require_user_gemini_key(user)
+    resolved = require_user_ai_credentials(user, provider)
 
     # Per-document visibility (DECISIONS D2): only honor is_global inside a PUBLIC
     # space; in a private space every document is private, so force it False.
@@ -379,7 +419,11 @@ async def upload_document(
     await session.refresh(document)
 
     try:
-        await get_ingestion_queue().enqueue(document.id, api_key=user_api_key)
+        await get_ingestion_queue().enqueue(
+            document.id,
+            api_key=resolved.api_key,
+            provider=resolved.provider.value,
+        )
     except Exception:  # noqa: BLE001 - queue down: undo the row + file
         logger.exception("Failed to enqueue document %s", document.id)
         await session.delete(document)
@@ -407,25 +451,72 @@ async def upload_document(
 
 
 @router.patch("/documents/{document_id}", response_model=DocumentResponse)
-async def move_document(
+async def update_document(
     document_id: int,
-    data: DocumentMoveRequest,
+    data: DocumentUpdateRequest,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ):
-    """Move a document into a folder (or to root with ``folder_id: null``).
+    """Update a document's folder and/or its visibility (CONTRACTS C2).
 
-    Requires access to the document's subject. The move stays within the same
-    subject: a non-null target folder must belong to that subject (else 400).
+    **Partial by field presence, not by null.** Each field is applied only if
+    the client actually sent it (``model_fields_set``). ``{"folder_id": null}``
+    means "move to the space root"; an *omitted* ``folder_id`` means "leave the
+    document where it is". Reading these as the same thing would unfile every
+    document a visibility toggle ever touched — hence the explicit set check
+    rather than the usual ``is not None``.
+
+    ``folder_id`` — unchanged behaviour and unchanged permission: read access to
+    the document's space is enough (moving something between folders of a space
+    you already read is a filing decision, not a disclosure), and a non-null
+    target folder must belong to that same space (else 400).
+
+    ``is_global`` — per-document visibility, editable after upload because
+    write-once left users no way to change their mind. Allowed for the
+    **document owner or the space owner** only (403 otherwise, see
+    ``ensure_can_edit_document_visibility``). The flag is meaningless in a
+    private space, where everyone with access is already owner-or-member, so
+    setting it ``True`` there is a **400** rather than a silent coercion: the
+    caller is asking for a guarantee this endpoint cannot give. (Upload keeps
+    its silent coercion — it has a multipart default nobody chose, so failing it
+    would reject legitimate uploads.)
+
+    The frozen user-facing wording, which the UI renders and which deliberately
+    never says "private" or "only me" (every member sees every document either
+    way):
+
+    - ``is_global=False`` -> **Members only** —
+      "Everyone who joins this space can see it."
+    - ``is_global=True`` -> **Visible to visitors** —
+      "Anyone browsing this public space can see it, without joining."
     """
+    fields = data.model_fields_set
     document = await require_document_access(session, document_id, user)
 
-    if data.folder_id is not None:
-        await _require_folder_in_subject(
-            session, folder_id=data.folder_id, subject_id=document.subject_id
+    if "is_global" in fields:
+        subject = await get_subject_or_404(
+            session, subject_id=document.subject_id
         )
+        # Permission before validation: a stranger must not learn whether the
+        # space is public from the shape of the error.
+        ensure_can_edit_document_visibility(document, subject, user)
+        new_is_global = bool(data.is_global)
+        if new_is_global and not subject.is_global:
+            raise HTTPException(
+                status_code=400,
+                detail="Visibility only applies in public spaces.",
+            )
+        # Retained publish hook (no-op today; the single place to add moderation).
+        ensure_can_set_global(user, new_is_global)
+        document.is_global = new_is_global
 
-    document.folder_id = data.folder_id
+    if "folder_id" in fields:
+        if data.folder_id is not None:
+            await _require_folder_in_subject(
+                session, folder_id=data.folder_id, subject_id=document.subject_id
+            )
+        document.folder_id = data.folder_id
+
     await session.commit()
     await session.refresh(document)
 
@@ -444,8 +535,16 @@ async def get_document_status(
 
     Poll this (recommended every ~2s) while ``status`` is ``pending`` or
     ``processing``. ``total_chunks`` reflects chunks stored so far.
+
+    Uses ``require_document_fetch_access`` — matching ``/file`` and
+    ``/pages/{n}/image`` — because the response carries the **filename**, the
+    page count and the chunk count. Under plain ``require_document_access`` a
+    non-member of a public space could enumerate ids and read the titles (and
+    rough size) of every "Members only" document in it: a metadata leak of
+    exactly the material the visibility flag exists to hide. 404, not 403, so
+    the document's existence stays hidden too.
     """
-    document = await require_document_access(session, document_id, user)
+    document = await require_document_fetch_access(session, document_id, user)
     total_chunks = await count_document_chunks(session, document_id)
 
     return IngestionStatusResponse(
@@ -468,6 +567,7 @@ async def get_document_status(
 async def reingest_document(
     document_id: int,
     user: CurrentUser,
+    payload: ReingestRequest | None = None,
     session: AsyncSession = Depends(get_session),
 ):
     """Re-run ingestion for a document. Owner (or admin) only.
@@ -475,12 +575,17 @@ async def reingest_document(
     Allowed only when the document is in a terminal state (``completed`` or
     ``failed``); returns **409** if ingestion is currently ``pending`` or
     ``processing``. Deletes existing chunks, resets status/progress to
-    ``pending``, and re-enqueues. The caller's Gemini key is used.
+    ``pending``, and re-enqueues.
+
+    The caller's AI provider + key are resolved here and handed to the job, so
+    re-ingesting can deliberately switch models — chunk the same document with
+    OpenAI after Gemini made a mess of it, or vice versa. An omitted ``provider``
+    uses their default; one they hold no key for is a **422**.
     """
     # Owner-or-admin. require_document_owner raises 403 for non-owners; allow
     # admins through defensively (the User.is_admin flag arrives with Session 1).
     document = await _require_document_owner_or_admin(session, document_id, user)
-    user_api_key = require_user_gemini_key(user)
+    resolved = require_user_ai_credentials(user, payload.provider if payload else None)
 
     if document.status in IngestionStatus.ACTIVE:
         raise HTTPException(
@@ -501,7 +606,11 @@ async def reingest_document(
     await session.refresh(document)
 
     try:
-        await get_ingestion_queue().enqueue(document.id, api_key=user_api_key)
+        await get_ingestion_queue().enqueue(
+            document.id,
+            api_key=resolved.api_key,
+            provider=resolved.provider.value,
+        )
     except Exception:  # noqa: BLE001 - queue down: surface as unavailable
         logger.exception("Failed to enqueue document %s for re-ingest", document.id)
         document.status = IngestionStatus.FAILED
@@ -582,15 +691,38 @@ async def serve_document_file(
 async def serve_page_image(
     document_id: int,
     page_number: int,
+    request: Request,
     user: CurrentUser,
     session: AsyncSession = Depends(get_session),
+    dpi: int = Query(default=200, ge=96, le=400),
 ):
     """Serve a single PDF page rendered as PNG (PDF only; access required).
 
     Page images exist only for PDFs; a non-PDF document returns 400 (the viewer
     renders those formats directly and never calls this endpoint).
 
-    Uses ``require_document_fetch_access`` so an "Only me" document in a public
+    ``dpi`` sets the render resolution so the viewer can request a crisper image
+    when the reader zooms in. The default (200) is exactly what this endpoint
+    always rendered at, so every existing caller gets byte-identical output. The
+    96..400 window is deliberate: below 96 text stops being legible, and above
+    400 an A4 page costs more to render and transfer than the zoom is worth.
+
+    Rasterising an A4 page at 200 DPI costs 1-3s of blocking CPU, so two things
+    happen before we spend it:
+
+    * a **strong ETag** is computed from the source file's identity plus the
+      render parameters (no rendering needed). A viewer that already holds the
+      page gets a 304 in microseconds — this is what stops paging back and forth
+      from re-rendering, and what keeps the 2s materials poll from queueing
+      behind a render.
+    * the render itself is awaited off the event loop
+      (``render_page_to_bytes_async``), so a slow page never stalls the loop.
+
+    ``Cache-Control: private`` because the bytes are access-controlled;
+    ``must-revalidate`` so a re-ingested document (new mtime -> new ETag) is
+    picked up instead of served stale for an hour.
+
+    Uses ``require_document_fetch_access`` so a members-only document in a public
     space is not reachable by a non-owner/non-member via its page-image URL
     either (404 before any rendering — CONTRACTS C5 direct-fetch IDOR fix).
     """
@@ -605,10 +737,24 @@ async def serve_page_image(
     if page_number < 0 or page_number >= document.total_pages:
         raise HTTPException(status_code=400, detail="Invalid page number")
 
-    renderer = PdfRenderer()
-    img_bytes = renderer.render_page_to_bytes(document.file_path, page_number)
+    renderer = PdfRenderer(dpi=dpi)
 
-    return Response(content=img_bytes, media_type="image/png")
+    try:
+        etag = renderer.page_image_etag(document.file_path, page_number)
+    except OSError:
+        raise HTTPException(status_code=404, detail="File not found on disk")
+
+    headers = {
+        "Cache-Control": "private, max-age=3600, must-revalidate",
+        "ETag": etag,
+    }
+
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+
+    img_bytes = await renderer.render_page_to_bytes_async(document.file_path, page_number)
+
+    return Response(content=img_bytes, media_type="image/png", headers=headers)
 
 
 @router.delete("/documents/{document_id}", status_code=204)

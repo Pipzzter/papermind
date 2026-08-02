@@ -40,15 +40,30 @@ class DocumentListResponse(BaseModel):
     documents: list[DocumentResponse]
 
 
-class DocumentMoveRequest(BaseModel):
-    """Request body for PATCH /documents/{document_id} — move into a folder.
+class DocumentUpdateRequest(BaseModel):
+    """Request body for PATCH /documents/{document_id} (CONTRACTS C2).
 
-    ``folder_id`` is required but may be ``null`` to move the document back to
-    the subject root. A non-null target folder must belong to the document's
-    subject.
+    Both fields are optional and are applied **only when present in the request
+    body** — the router keys off ``model_fields_set``, never off ``is None``.
+    That distinction is load-bearing: ``{"folder_id": null}`` legitimately means
+    "move this document to the space root", while omitting ``folder_id``
+    entirely must leave the document exactly where it is. Treating the two the
+    same would silently unfile every document the UI ever PATCHes.
+
+    ``is_global`` is the per-document visibility flag. It became editable after
+    upload because the old write-once behaviour gave users no way to change
+    their mind. The user-facing wording is frozen (C2) and deliberately does NOT
+    say "private": every member of a space sees every document in it, so the
+    flag only ever hides material from *non-members browsing a public space*.
+
+    | ``is_global`` | label                  | help text                                                             |
+    |---------------|------------------------|-----------------------------------------------------------------------|
+    | ``False``     | Members only           | "Everyone who joins this space can see it."                           |
+    | ``True``      | Visible to visitors    | "Anyone browsing this public space can see it, without joining."      |
     """
 
     folder_id: Optional[int] = None
+    is_global: Optional[bool] = None
 
 
 class DocumentChunkResponse(BaseModel):

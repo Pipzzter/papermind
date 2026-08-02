@@ -3,8 +3,8 @@
  *
  * Prefers the full name, falls back to the email, and returns '?' when neither
  * is available (e.g. before the profile has loaded). Extracted so the header,
- * profile page and any future avatar share ONE implementation (previously
- * duplicated in AppHeader.vue and ProfilePage.vue).
+ * the settings page and any future avatar share ONE implementation (previously
+ * duplicated in AppHeader.vue and the account page, now ProfileSettingsPage.vue).
  */
 export interface HasNameEmail {
   full_name?: string | null

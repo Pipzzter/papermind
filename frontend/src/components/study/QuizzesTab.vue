@@ -13,9 +13,18 @@ import StatusBadge from '@/components/study/StatusBadge.vue'
 import ConfirmModal from '@/components/ui/ConfirmModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { useToast } from '@/composables/useToast'
-import type { StudyScope, QuestionMix } from '@/types'
+import type { AiProvider, StudyScope, QuestionMix } from '@/types'
 
-const props = defineProps<{ subjectId: number }>()
+const props = withDefaults(
+  defineProps<{
+    subjectId: number
+    /** Material open in the workbench — seeds the generate modal's scope. */
+    defaultDocumentId?: number | null
+    /** Folder open in the workbench — seeds the modal's scope when no doc is. */
+    defaultFolderId?: number | null
+  }>(),
+  { defaultDocumentId: null, defaultFolderId: null },
+)
 const study = useStudyStore()
 
 const openQuiz = ref<{ id: number; title: string } | null>(null)
@@ -31,7 +40,11 @@ const deleting = ref(false)
 
 const quizzes = computed(() => study.studyFor(props.subjectId).quizzes)
 
-async function onGenerate(payload: { scope: StudyScope; name: string }) {
+async function onGenerate(payload: {
+  scope: StudyScope
+  name: string
+  provider: AiProvider | null
+}) {
   submitting.value = true
   modalError.value = ''
   try {
@@ -40,6 +53,7 @@ async function onGenerate(payload: { scope: StudyScope; name: string }) {
       title: payload.name || undefined,
       num_questions: numQuestions.value,
       question_mix: questionMix.value,
+      provider: payload.provider,
     })
     showModal.value = false
   } catch (e) {
@@ -149,6 +163,8 @@ const mixes: { value: QuestionMix; label: string }[] = [
       :open="showModal"
       title="Generate quiz"
       :subject-id="subjectId"
+      :default-document-id="defaultDocumentId"
+      :default-folder-id="defaultFolderId"
       name-label="Quiz title"
       name-placeholder="e.g. Chapter 3 practice"
       :submitting="submitting"

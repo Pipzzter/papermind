@@ -10,6 +10,16 @@
  * Only lists + generation lifecycle live here — the detail views (a guide's
  * markdown, a quiz attempt, a review session) fetch their own data via
  * `studyApi` and keep local component state, since they're transient.
+ *
+ * Loading state is deliberately PER LIST (fixes-v5 §05). The three lists used to
+ * share one `loading`/`loaded` pair that only flipped once all three had
+ * settled, so Guides — the default pane and the cheapest query — was held
+ * hostage by Decks, the slowest. Each list now commits the moment its own
+ * request lands, and a failed Decks request no longer blanks Guides.
+ *
+ * `loading` / `loaded` / `error` survive as DERIVED getters because
+ * `OverviewTab.vue` (owned by another agent) reads `loaded` to decide whether to
+ * render study counts.
  */
 import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
@@ -25,13 +35,38 @@ import type {
 } from '@/types'
 
 /** Per-subject cache of the three artifact lists + their load state. */
-interface SubjectStudy {
+export interface SubjectStudy {
   guides: StudyGuideSummary[]
   quizzes: QuizSummary[]
   decks: DeckSummary[]
-  loading: boolean
-  loaded: boolean
-  error: string
+
+  /** Per-list in-flight flags — a pane skeletons on its OWN flag, not the max. */
+  guidesLoading: boolean
+  quizzesLoading: boolean
+  decksLoading: boolean
+  /** Per-list "has succeeded at least once" — drives stale-while-revalidate. */
+  guidesLoaded: boolean
+  quizzesLoaded: boolean
+  decksLoaded: boolean
+  /** Per-list error, rendered inline in that pane with a Retry. */
+  guidesError: string
+  quizzesError: string
+  decksError: string
+
+  /** When `loadAll` last started a fetch; powers the 30s freshness guard. */
+  fetchedAt: number | null
+
+  // --- Derived, kept for consumers outside LearnTab ---
+  readonly loading: boolean
+  readonly loaded: boolean
+  readonly error: string
+}
+
+/** User-facing list names, used to build the per-list error messages. */
+const LIST_LABEL = { guides: 'guides', quizzes: 'quizzes', decks: 'flashcards' } as const
+
+function listError(label: string): string {
+  return `Couldn't load ${label}.`
 }
 
 function emptyStudy(): SubjectStudy {
@@ -39,9 +74,32 @@ function emptyStudy(): SubjectStudy {
     guides: [],
     quizzes: [],
     decks: [],
-    loading: false,
-    loaded: false,
-    error: '',
+    guidesLoading: false,
+    quizzesLoading: false,
+    decksLoading: false,
+    guidesLoaded: false,
+    quizzesLoaded: false,
+    decksLoaded: false,
+    guidesError: '',
+    quizzesError: '',
+    decksError: '',
+    fetchedAt: null,
+    get loading(): boolean {
+      return this.guidesLoading || this.quizzesLoading || this.decksLoading
+    },
+    get loaded(): boolean {
+      return this.guidesLoaded && this.quizzesLoaded && this.decksLoaded
+    },
+    get error(): string {
+      const failed = [
+        this.guidesError && LIST_LABEL.guides,
+        this.quizzesError && LIST_LABEL.quizzes,
+        this.decksError && LIST_LABEL.decks,
+      ].filter(Boolean)
+      return failed.length
+        ? `Couldn't load ${failed.join(', ')}. Showing what loaded — try refreshing.`
+        : ''
+    },
   }
 }
 
@@ -50,10 +108,23 @@ const EMPTY: SubjectStudy = Object.freeze(emptyStudy())
 /** Terminal generation states — polling stops once an artifact reaches one. */
 const TERMINAL = new Set(['completed', 'failed'])
 
+/**
+ * How long a completed `loadAll` counts as fresh. Short enough that a real
+ * change shows up on the next navigation, long enough that hover-prefetch +
+ * tab-click + a stray re-render collapse into a single request.
+ */
+const FRESH_MS = 30_000
+
 export const useStudyStore = defineStore('study', () => {
   const cache = reactive(new Map<number, SubjectStudy>())
   /** Set when a create() hit a 403 (no Gemini key) so the page can warn. */
   const needsKey = ref(false)
+  /**
+   * Whether `GET /study/overview` exists on this deployment. Flipped off for
+   * the rest of the session on the first 404/405 so we stop paying for a
+   * doomed round trip before every fallback.
+   */
+  let overviewSupported = true
 
   function entry(subjectId: number): SubjectStudy {
     let e = cache.get(subjectId)
@@ -69,42 +140,143 @@ export const useStudyStore = defineStore('study', () => {
     return cache.get(subjectId) ?? EMPTY
   }
 
-  /** Load (or reload) all three lists for a subject in parallel. */
-  async function loadAll(subjectId: number): Promise<void> {
-    const e = entry(subjectId)
-    e.loading = true
-    e.error = ''
-    const [guides, quizzes, decks] = await Promise.allSettled([
-      studyApi.listGuides(subjectId),
-      studyApi.listQuizzes(subjectId),
-      studyApi.listDecks(subjectId),
-    ])
-    const failed: string[] = []
-    if (guides.status === 'fulfilled') e.guides = guides.value.guides
-    else failed.push('guides')
-    if (quizzes.status === 'fulfilled') e.quizzes = quizzes.value.quizzes
-    else failed.push('quizzes')
-    if (decks.status === 'fulfilled') e.decks = decks.value.decks
-    else failed.push('flashcards')
-
-    e.error = failed.length
-      ? `Couldn't load ${failed.join(', ')}. Showing what loaded — try refreshing.`
-      : ''
-    e.loaded = true
-    e.loading = false
+  /**
+   * Drop the freshness window for a subject so the next `loadAll` really
+   * fetches. Called after a create/generation settles; also exposed so a
+   * sibling surface (e.g. an upload that changes what can be generated) can
+   * invalidate without forcing an immediate request.
+   */
+  function invalidate(subjectId: number): void {
+    const e = cache.get(subjectId)
+    if (e) e.fetchedAt = null
   }
 
+  /**
+   * Load all three lists for a subject.
+   *
+   * Prefers `GET /study/overview` (one request, one auth + access check) and
+   * degrades to the three individual list endpoints on 404/405 — the deployment
+   * may predate that endpoint. Either way each list is committed independently,
+   * so the pane that is ready renders while the others are still in flight.
+   *
+   * Returns immediately if a fetch is already in flight, or if the last one
+   * started within `FRESH_MS` — pass `{ force: true }` to override.
+   */
+  async function loadAll(subjectId: number, opts: { force?: boolean } = {}): Promise<void> {
+    const e = entry(subjectId)
+    if (!opts.force) {
+      if (e.loading) return
+      if (e.fetchedAt !== null && Date.now() - e.fetchedAt < FRESH_MS) return
+    }
+    e.fetchedAt = Date.now()
+
+    if (overviewSupported) {
+      e.guidesLoading = true
+      e.quizzesLoading = true
+      e.decksLoading = true
+      e.guidesError = ''
+      e.quizzesError = ''
+      e.decksError = ''
+      try {
+        const res = await studyApi.overview(subjectId)
+        e.guides = res.guides
+        e.quizzes = res.quizzes
+        e.decks = res.decks
+        e.guidesLoaded = true
+        e.quizzesLoaded = true
+        e.decksLoaded = true
+        return
+      } catch (err) {
+        if (!isMissingEndpoint(err)) {
+          // A real failure (403/500/network) — every list failed together.
+          e.guidesError = listError(LIST_LABEL.guides)
+          e.quizzesError = listError(LIST_LABEL.quizzes)
+          e.decksError = listError(LIST_LABEL.decks)
+          return
+        }
+        overviewSupported = false
+      } finally {
+        e.guidesLoading = false
+        e.quizzesLoading = false
+        e.decksLoading = false
+      }
+    }
+
+    // Fallback: three independent requests, each committing on its own.
+    await Promise.all([loadGuides(subjectId), loadQuizzes(subjectId), loadDecks(subjectId)])
+  }
+
+  /** A 404/405 means "this build has no /overview", not "this subject failed". */
+  function isMissingEndpoint(err: unknown): boolean {
+    return err instanceof ApiError && (err.status === 404 || err.status === 405)
+  }
+
+  // --- Single-list loads. Also the per-pane Retry handlers: they never throw,
+  // they park the failure in that list's own error field. ---
+  async function loadGuides(subjectId: number): Promise<void> {
+    const e = entry(subjectId)
+    e.guidesLoading = true
+    e.guidesError = ''
+    try {
+      e.guides = (await studyApi.listGuides(subjectId)).guides
+      e.guidesLoaded = true
+    } catch {
+      e.guidesError = listError(LIST_LABEL.guides)
+    } finally {
+      e.guidesLoading = false
+    }
+  }
+
+  async function loadQuizzes(subjectId: number): Promise<void> {
+    const e = entry(subjectId)
+    e.quizzesLoading = true
+    e.quizzesError = ''
+    try {
+      e.quizzes = (await studyApi.listQuizzes(subjectId)).quizzes
+      e.quizzesLoaded = true
+    } catch {
+      e.quizzesError = listError(LIST_LABEL.quizzes)
+    } finally {
+      e.quizzesLoading = false
+    }
+  }
+
+  async function loadDecks(subjectId: number): Promise<void> {
+    const e = entry(subjectId)
+    e.decksLoading = true
+    e.decksError = ''
+    try {
+      e.decks = (await studyApi.listDecks(subjectId)).decks
+      e.decksLoaded = true
+    } catch {
+      e.decksError = listError(LIST_LABEL.decks)
+    } finally {
+      e.decksLoading = false
+    }
+  }
+
+  // Throwing refreshes, used by the create flows where the caller wants the
+  // failure (loadGuides & friends swallow it into per-pane error state).
   async function refreshGuides(subjectId: number): Promise<void> {
     const res = await studyApi.listGuides(subjectId)
-    entry(subjectId).guides = res.guides
+    const e = entry(subjectId)
+    e.guides = res.guides
+    e.guidesLoaded = true
+    e.guidesError = ''
   }
   async function refreshQuizzes(subjectId: number): Promise<void> {
     const res = await studyApi.listQuizzes(subjectId)
-    entry(subjectId).quizzes = res.quizzes
+    const e = entry(subjectId)
+    e.quizzes = res.quizzes
+    e.quizzesLoaded = true
+    e.quizzesError = ''
   }
   async function refreshDecks(subjectId: number): Promise<void> {
     const res = await studyApi.listDecks(subjectId)
-    entry(subjectId).decks = res.decks
+    const e = entry(subjectId)
+    e.decks = res.decks
+    e.decksLoaded = true
+    e.decksError = ''
   }
 
   // =======================================================================
@@ -116,6 +288,7 @@ export const useStudyStore = defineStore('study', () => {
     return withKeyGuard(async () => {
       const created = await studyApi.createGuide(body)
       await refreshGuides(body.subject_id)
+      invalidate(body.subject_id)
       pollGuide(body.subject_id, created.id)
       return created.id
     })
@@ -125,6 +298,7 @@ export const useStudyStore = defineStore('study', () => {
     return withKeyGuard(async () => {
       const created = await studyApi.createQuiz(body)
       await refreshQuizzes(body.subject_id)
+      invalidate(body.subject_id)
       pollQuiz(body.subject_id, created.id)
       return created.id
     })
@@ -134,6 +308,7 @@ export const useStudyStore = defineStore('study', () => {
     return withKeyGuard(async () => {
       const created = await studyApi.createDeck(body)
       await refreshDecks(body.subject_id)
+      invalidate(body.subject_id)
       pollDeck(body.subject_id, created.id)
       return created.id
     })
@@ -168,21 +343,29 @@ export const useStudyStore = defineStore('study', () => {
     poll(async () => {
       const g = await studyApi.getGuide(guideId)
       updateInList(entry(subjectId).guides, g)
-      return TERMINAL.has(g.status)
+      const done = TERMINAL.has(g.status)
+      // A finished generation changes the list — don't let the freshness
+      // window hide it from the next visit.
+      if (done) invalidate(subjectId)
+      return done
     })
   }
   function pollQuiz(subjectId: number, quizId: number): void {
     poll(async () => {
       const q = await studyApi.getQuiz(quizId)
       updateInList(entry(subjectId).quizzes, q)
-      return TERMINAL.has(q.status)
+      const done = TERMINAL.has(q.status)
+      if (done) invalidate(subjectId)
+      return done
     })
   }
   function pollDeck(subjectId: number, deckId: number): void {
     poll(async () => {
       const d = await studyApi.getDeck(deckId)
       updateInList(entry(subjectId).decks, d)
-      return TERMINAL.has(d.status)
+      const done = TERMINAL.has(d.status)
+      if (done) invalidate(subjectId)
+      return done
     })
   }
 
@@ -210,9 +393,9 @@ export const useStudyStore = defineStore('study', () => {
   }
 
   /**
-   * Cancel every in-flight generation-polling loop. Call on StudyPage/tab
-   * unmount and when switching spaces so we stop fetching + mutating the cache
-   * for a view the user has left (mirrors `materials.stopAllPolling`).
+   * Cancel every in-flight generation-polling loop. Call on LearnTab unmount
+   * and when switching spaces so we stop fetching + mutating the cache for a
+   * view the user has left (mirrors `materials.stopAllPolling`).
    */
   function stopPolling(): void {
     pollGeneration += 1
@@ -249,6 +432,10 @@ export const useStudyStore = defineStore('study', () => {
     needsKey,
     studyFor,
     loadAll,
+    invalidate,
+    loadGuides,
+    loadQuizzes,
+    loadDecks,
     refreshGuides,
     refreshQuizzes,
     refreshDecks,

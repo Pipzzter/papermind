@@ -52,15 +52,9 @@ async def test_get_me_requires_auth(async_client: AsyncClient):
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
-async def test_set_and_delete_gemini_key(async_client: AsyncClient, monkeypatch):
-    # The endpoint validates the key against Gemini before storing; stub that out
-    # so this test exercises storage/retrieval without a real network call.
-    from app.api.v1.routers import user as user_router
-
-    monkeypatch.setattr(
-        user_router, "_validate_gemini_key_sync", lambda api_key: None
-    )
-
+async def test_set_and_delete_gemini_key(async_client: AsyncClient):
+    # Key validation is stubbed suite-wide by the autouse ``_stub_ai_key_validation``
+    # fixture, so this exercises storage/retrieval without a real network call.
     token = await _register_and_token(async_client, "key@example.com", "secretpw")
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -86,14 +80,15 @@ async def test_set_and_delete_gemini_key(async_client: AsyncClient, monkeypatch)
 async def test_set_gemini_key_rejects_invalid_key(
     async_client: AsyncClient, monkeypatch
 ):
-    # Simulate the Gemini validation call failing (bad/unreachable key): the
-    # endpoint must return 422 and NOT store anything.
+    # Simulate the provider validation call failing (bad/unreachable key): the
+    # endpoint must return 422 and NOT store anything. Overrides the suite-wide
+    # ``_stub_ai_key_validation`` no-op for this test only.
     from app.api.v1.routers import user as user_router
 
-    def _boom(api_key):
+    async def _boom(provider, api_key):
         raise RuntimeError("invalid api key")
 
-    monkeypatch.setattr(user_router, "_validate_gemini_key_sync", _boom)
+    monkeypatch.setattr(user_router, "validate_key", _boom)
 
     token = await _register_and_token(async_client, "badkey@example.com", "secretpw")
     headers = {"Authorization": f"Bearer {token}"}

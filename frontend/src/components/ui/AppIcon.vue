@@ -3,7 +3,7 @@
  * Lightweight inline-SVG icon set (stroke-based, 24x24 viewBox).
  * Use: <AppIcon name="chat" class="w-5 h-5" />
  */
-type IconName =
+export type IconName =
   | 'logo'
   | 'chat'
   | 'home'
@@ -58,6 +58,8 @@ type IconName =
   | 'clock'
   | 'copy'
   | 'panel-left'
+  | 'door-out'
+  | 'scope'
 
 withDefaults(defineProps<{ name: IconName }>(), {})
 </script>
@@ -225,9 +227,20 @@ withDefaults(defineProps<{ name: IconName }>(), {})
       <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
     </template>
 
+    <!--
+      settings: a real 6-tooth gear (closed ring, teeth cut into the outline) +
+      the hub circle. It used to be a circle with 8 detached radial ticks, which
+      read as a SUN at h-4 w-4. Geometry: hub r=3, tooth root r=6.2, tooth tip
+      r=9 -> the same 3..21 extent as `upload`/`users` next to it in the Space
+      toolbar, so it does not look larger or heavier. 6 teeth, not 8: at 16px the
+      1.75 stroke is ~1.17px wide and an 8-tooth notch closes up into mush, while
+      a 6-tooth notch keeps ~0.85px of daylight.
+    -->
     <template v-else-if="name === 'settings'">
+      <path
+        d="M10.29 6.04 L10.44 3.14 A9 9 0 0 1 13.56 3.14 L13.71 6.04 A6.2 6.2 0 0 1 16.31 7.54 L18.89 6.21 A9 9 0 0 1 20.46 8.92 L18.02 10.5 A6.2 6.2 0 0 1 18.02 13.5 L20.46 15.08 A9 9 0 0 1 18.89 17.79 L16.31 16.46 A6.2 6.2 0 0 1 13.71 17.96 L13.56 20.86 A9 9 0 0 1 10.44 20.86 L10.29 17.96 A6.2 6.2 0 0 1 7.69 16.46 L5.11 17.79 A9 9 0 0 1 3.54 15.08 L5.98 13.5 A6.2 6.2 0 0 1 5.98 10.5 L3.54 8.92 A9 9 0 0 1 5.11 6.21 L7.69 7.54 A6.2 6.2 0 0 1 10.29 6.04 Z"
+      />
       <circle cx="12" cy="12" r="3" />
-      <path d="M12 2.5v2.2M12 19.3v2.2M4.2 7l1.9 1.1M17.9 15.9l1.9 1.1M4.2 17l1.9-1.1M17.9 8.1 19.8 7M2.5 12h2.2M19.3 12h2.2" />
     </template>
 
     <template v-else-if="name === 'spinner'">
@@ -360,6 +373,24 @@ withDefaults(defineProps<{ name: IconName }>(), {})
     <template v-else-if="name === 'panel-left'">
       <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" />
       <path d="M9.5 5v14" />
+    </template>
+
+    <!--
+      door-out: a doorway (with a knob) and an arrow stepping out to the right —
+      "leave this space". Deliberately NOT `logout`: the knob and the taller,
+      full-height panel keep the two apart when both sit in the same menu.
+    -->
+    <template v-else-if="name === 'door-out'">
+      <path d="M12.5 3.5h-6A1.5 1.5 0 0 0 5 5v14a1.5 1.5 0 0 0 1.5 1.5h6" />
+      <path d="M9.5 12v.01" />
+      <path d="M16 8l4 4-4 4M20 12h-7.5" />
+    </template>
+
+    <!-- scope: a focus frame (four corner brackets) around a target — the chat scope chip -->
+    <template v-else-if="name === 'scope'">
+      <path d="M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9M15 4h2.5A2.5 2.5 0 0 1 20 6.5V9M20 15v2.5a2.5 2.5 0 0 1-2.5 2.5H15M9 20H6.5A2.5 2.5 0 0 1 4 17.5V15" />
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 12v.01" />
     </template>
   </svg>
 </template>

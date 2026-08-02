@@ -1,6 +1,29 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { setCrumbs } from '@/composables/useHeaderContext'
 import { usernameGateRedirect } from './usernameGate'
+
+/**
+ * Route meta (refactor-v4 · ORCHESTRATOR C1).
+ *
+ * `shell` picks the frame DefaultLayout renders:
+ *   'page' -> header + centred `max-w-7xl` padded main (the default)
+ *   'full' -> header + zero-padding `h-[calc(100dvh-var(--app-header-h))]` main
+ *   'bare' -> no header at all (auth pages own their full-screen shell)
+ * A `public: true` route with no `shell` is treated as 'bare'.
+ */
+declare module 'vue-router' {
+  interface RouteMeta {
+    /** Guests-only route (login/register/…): authed users get bounced home. */
+    public?: boolean
+    /** Renders for BOTH guests and authed users (`/`, `/join/:token`). */
+    open?: boolean
+    /** Document title prefix. */
+    title?: string
+    /** Shell variant — see above. */
+    shell?: 'page' | 'full' | 'bare'
+  }
+}
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -30,67 +53,71 @@ const router = createRouter({
       meta: { public: true, title: 'Reset password' },
     },
     {
-      // Dual-mode landing/dashboard (DECISIONS D7): `open` routes render for
-      // BOTH guests and authed users. HomePage switches guest -> landing (S3) /
-      // authed -> dashboard (S5); until then the existing hero is the interim view.
+      // Dual-mode landing/home (DECISIONS D7): `open` routes render for BOTH
+      // guests and authed users. HomePage switches guest -> landing funnel /
+      // authed -> the profile home (avatar + details + "my spaces" rows).
       path: '/',
       name: 'home',
       component: () => import('@/pages/HomePage.vue'),
-      meta: { open: true, title: 'Home' },
+      meta: { open: true, title: 'Home', shell: 'page' },
     },
     {
       // Invite join page (DECISIONS D3, CONTRACTS C2/C7). `open` so it renders
       // for BOTH guests (who see a preview then sign in, round-tripping via
-      // ?redirect) and authed users (who can accept). Session 1.
+      // ?redirect) and authed users (who can accept).
       path: '/join/:token',
       name: 'join',
       component: () => import('@/pages/JoinPage.vue'),
-      meta: { open: true, title: 'Join a space' },
+      meta: { open: true, title: 'Join a space', shell: 'page' },
     },
     {
+      // v4: the library is DISCOVERY only — public spaces the caller is not in.
       path: '/library',
       name: 'library',
       component: () => import('@/pages/LibraryPage.vue'),
-      meta: { title: 'Library' },
+      meta: { title: 'Discover', shell: 'page' },
     },
     {
+      // v4: the account page moved from /profile to /settings; `/` is now the
+      // profile home and links here via its "Profile settings" button.
+      path: '/settings',
+      name: 'settings',
+      component: () => import('@/pages/ProfileSettingsPage.vue'),
+      meta: { title: 'Settings', shell: 'page' },
+    },
+    {
+      // Legacy account URL.
       path: '/profile',
-      name: 'profile',
-      component: () => import('@/pages/ProfilePage.vue'),
-      // v3 (S2): /profile becomes the Account page (path unchanged, DECISIONS D4).
-      meta: { title: 'Account' },
+      redirect: '/settings',
     },
     {
-      // v3 (S2): public profile at /u/:username (authed; CONTRACTS C7).
+      // Public profile at /u/:username (authed; CONTRACTS C7).
       path: '/u/:username',
       name: 'user-profile',
       component: () => import('@/pages/UserProfilePage.vue'),
-      meta: { title: 'Profile' },
+      meta: { title: 'Profile', shell: 'page' },
     },
-    // ----- v3 (S4): space page (CONTRACTS C7, DECISIONS D8) -----
     {
-      // The canonical "home of a Space": owner-scoped, split-screen materials +
-      // preview + activity. Resolves via subjectsApi.getByOwnerSlug (403 → lock
-      // card, 404 → not-found). Library cards + chat breadcrumb land here.
+      // The Space workbench: materials on the left, viewer / Learn / activity on
+      // the right. Learn lives HERE now (?tab=learn) — /study is gone.
       path: '/space/:owner/:subjectSlug',
       name: 'space',
       component: () => import('@/pages/SpacePage.vue'),
-      meta: { title: 'Space' },
+      meta: { title: 'Space', shell: 'full' },
     },
-    // ----- end v3 (S4) -----
     {
       // Choose-your-handle gate (Google/legacy users land here before using the
       // app; see the beforeEach username gate). Authed, not public.
       path: '/choose-username',
       name: 'choose-username',
       component: () => import('@/pages/ChooseUsernamePage.vue'),
-      meta: { title: 'Choose a username' },
+      meta: { title: 'Choose a username', shell: 'bare' },
     },
     {
       path: '/chat',
       name: 'chat',
       component: () => import('@/pages/ChatPage.vue'),
-      meta: { title: 'Chat' },
+      meta: { title: 'Chat', shell: 'full' },
     },
     {
       // Owner-scoped space URL: /chat/<owner-handle>/<space-slug>. Slugs are
@@ -98,15 +125,18 @@ const router = createRouter({
       path: '/chat/:owner/:subjectSlug',
       name: 'chat-subject',
       component: () => import('@/pages/ChatPage.vue'),
-      meta: { title: 'Chat' },
+      meta: { title: 'Chat', shell: 'full' },
     },
     {
-      // Both segments optional so the bare /study (no Space selected) still
-      // works; the owner-scoped form is /study/<owner-handle>/<space-slug>.
-      path: '/study/:owner?/:subjectSlug?',
-      name: 'study',
-      component: () => import('@/pages/StudyPage.vue'),
-      meta: { title: 'Study' },
+      // v4: Learn was absorbed by the Space workbench. Old study URLs land on
+      // the space with its Learn tab open.
+      path: '/study/:owner/:subjectSlug',
+      redirect: (to) => ({ name: 'space', params: to.params, query: { tab: 'learn' } }),
+    },
+    {
+      // …and the bare /study (no space selected) has no home any more.
+      path: '/study',
+      redirect: '/',
     },
     {
       // Catch-all 404 for unknown URLs (previously rendered blank). The guard
@@ -115,7 +145,7 @@ const router = createRouter({
       path: '/:pathMatch(.*)*',
       name: 'not-found',
       component: () => import('@/pages/NotFoundPage.vue'),
-      meta: { title: 'Not found' },
+      meta: { title: 'Not found', shell: 'page' },
     },
   ],
 })
@@ -175,10 +205,14 @@ router.beforeEach((to) => {
  * Per-route document title. Each route sets `meta.title`; we suffix the app
  * name, avoiding a doubled "PaperMind" when a title is missing (the root/brand
  * case just shows "PaperMind").
+ *
+ * Also resets the header breadcrumb (ORCHESTRATOR C2) — a page that wants one
+ * re-publishes it on mount, so no page has to clean up after itself.
  */
 router.afterEach((to) => {
-  const title = to.meta.title as string | undefined
+  const title = to.meta.title
   document.title = title ? `${title} · PaperMind` : 'PaperMind'
+  setCrumbs([])
 })
 
 export default router
